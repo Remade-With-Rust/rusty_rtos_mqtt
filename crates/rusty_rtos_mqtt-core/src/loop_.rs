@@ -245,9 +245,21 @@ impl<'a> MqttContext<'a> {
     }
 
     /// Drop `total` bytes off the front and slide the rest down.
+    ///
+    /// The C moves everything to the end of the buffer. Only the bytes below
+    /// `index` were received -- every reader is bounded by it -- so those are
+    /// the ones that move, and a packet that was the last one moves nothing.
+    ///
+    /// `index` is the transport's own count, so a transport that claims more
+    /// than it was given can put it past the buffer; the clamp is what keeps
+    /// that a wrong answer from the transport and not a panic here.
     fn consume(&mut self, total: usize) {
+        let received = self.index.min(self.network.len());
         self.index = self.index.saturating_sub(total);
-        self.network.copy_within(total.., 0);
+
+        if total < received {
+            self.network.copy_within(total..received, 0);
+        }
     }
 
     /// `handleKeepAlive`.

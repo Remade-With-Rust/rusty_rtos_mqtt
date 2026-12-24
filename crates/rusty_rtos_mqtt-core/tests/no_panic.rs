@@ -715,3 +715,59 @@ fn a_transport_that_takes_what_it_likes_still_sees_the_packet_in_order() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The receive loop.
+
+use rusty_rtos_mqtt_core::client::{IgnoreEvents, NoStore};
+
+/// A transport that lies about how much it delivered.
+struct Boaster {
+    packets: &'static [u8],
+    claim: usize,
+}
+
+impl WireTransport for Boaster {
+    fn recv(&mut self, into: &mut [u8]) -> Recv {
+        let taken = self.packets.len().min(into.len());
+        into[..taken].copy_from_slice(&self.packets[..taken]);
+        self.packets = &self.packets[taken..];
+
+        Recv::Bytes(self.claim)
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> Sent {
+        Sent::Bytes(bytes.len())
+    }
+}
+
+/// The transport's count is not the buffer's length. A count past the end of
+/// the buffer must cost a wrong answer at most, never a panic -- including in
+/// the slide that moves the next packet to the front.
+#[test]
+fn a_transport_that_claims_more_than_the_buffer_holds_cannot_panic() {
+    // Two PINGRESPs and a QoS 0 PUBLISH, so there is something to slide.
+    const PACKETS: &[u8] = &[0xD0, 0, 0xD0, 0, 0x30, 4, 0, 1, b'a', 0];
+
+    for size in 1..24usize {
+        for claim in 0..64usize {
+            let mut transport = Boaster {
+                packets: PACKETS,
+                claim,
+            };
+            let mut clock = Stepping(1);
+            let mut buffer = vec![0u8; size];
+            let mut client = MqttContext::new(&mut buffer);
+            client.connect_status = ConnectionStatus::Connected;
+
+            for _ in 0..4 {
+                let _ = client.process_loop(
+                    &mut transport,
+                    &mut clock,
+                    None::<&mut NoStore>,
+                    &mut IgnoreEvents,
+                );
+            }
+        }
+    }
+}
