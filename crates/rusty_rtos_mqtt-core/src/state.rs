@@ -329,16 +329,26 @@ fn add_record(
     // are separate here because only the first is about every record: an empty
     // slot holds packet id zero, which no caller can be adding, so the
     // duplicate check needs no emptiness test.
-    if records.iter().any(|r| r.packet_id == packet_id) {
-        return Err(StateError::StateCollision);
+    //
+    // The free slot comes first: it is one past the last occupied record, so
+    // that walk stops at the first one it meets, and the duplicate check then
+    // has only the records below it to ask.
+    let mut available = records.len();
+
+    while let Some(before) = available.checked_sub(1) {
+        if records.get(before).is_some_and(|r| !r.is_empty()) {
+            break;
+        }
+
+        available = before;
     }
 
-    // And the free slot is one past the last occupied one, so that walk stops
-    // at the first occupied record it meets.
-    let available = records
-        .iter()
-        .rposition(|r| !r.is_empty())
-        .map_or(0, |last| last.wrapping_add(1));
+    if records
+        .get(..available)
+        .is_some_and(|held| held.iter().any(|r| r.packet_id == packet_id))
+    {
+        return Err(StateError::StateCollision);
+    }
 
     let Some(slot) = records.get_mut(available) else {
         return Err(StateError::NoMemory);
