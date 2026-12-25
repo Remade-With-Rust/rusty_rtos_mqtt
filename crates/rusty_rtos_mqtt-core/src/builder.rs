@@ -681,9 +681,7 @@ impl<'a> PropertyBuilder<'a> {
         topic: &[u8],
         packet_type: Option<u8>,
     ) -> Result<(), BuilderError> {
-        // One walk for the two of them; a topic name is short enough that a
-        // word-at-a-time search spends its time getting ready.
-        if topic.iter().any(|byte| matches!(byte, b'#' | b'+')) {
+        if has_wildcard(topic) {
             return Err(BuilderError::BadValue);
         }
 
@@ -822,6 +820,34 @@ impl<'a> PropertyBuilder<'a> {
     }
 }
 
+/// Is there a `#` or a `+` anywhere in it?
+///
+/// One walk for the two of them, eight bytes a pass and then four, because a
+/// topic name is a few tens of bytes: two word-at-a-time searches spend that
+/// long getting ready, and a byte a pass spends half its time on the loop.
+fn has_wildcard(topic: &[u8]) -> bool {
+    let wild = |byte: &u8| matches!(byte, b'#' | b'+');
+    let mut rest = topic;
+
+    while let [a, b, c, d, e, f, g, h, tail @ ..] = rest {
+        if wild(a) || wild(b) || wild(c) || wild(d) || wild(e) || wild(f) || wild(g) || wild(h) {
+            return true;
+        }
+
+        rest = tail;
+    }
+
+    if let [a, b, c, d, tail @ ..] = rest {
+        if wild(a) || wild(b) || wild(c) || wild(d) {
+            return true;
+        }
+
+        rest = tail;
+    }
+
+    rest.iter().any(wild)
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -832,6 +858,32 @@ impl<'a> PropertyBuilder<'a> {
 )]
 mod tests {
     use super::*;
+
+    /// `#` and `+` are found wherever they are, and nothing else is.
+    ///
+    /// Every byte value at every place of every length up to 29, so each place
+    /// in the pass of eight, in the four and in the tail is asked about each.
+    #[test]
+    fn a_wildcard_is_found_at_every_place_and_no_other_byte_is_one() {
+        for length in 1..30usize {
+            for place in 0..length {
+                for byte in 0..=u8::MAX {
+                    let mut topic = vec![b'a'; length];
+                    topic[place] = byte;
+
+                    let mut bytes = [0u8; 40];
+                    let mut builder = PropertyBuilder::new(&mut bytes).unwrap();
+                    let answer = builder.response_topic(&topic, None);
+
+                    if matches!(byte, b'#' | b'+') {
+                        assert_eq!(answer, Err(BuilderError::BadValue), "{length} {place}");
+                    } else {
+                        assert_eq!(answer, Ok(()), "{length} {place} {byte:#04x}");
+                    }
+                }
+            }
+        }
+    }
 
     /// **The slice is the guarantee.**
     ///
