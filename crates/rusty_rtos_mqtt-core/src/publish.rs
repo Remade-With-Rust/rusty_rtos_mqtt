@@ -30,7 +30,7 @@
 //! Two of the specification's protocol errors are **not** errors here, because
 //! they are not errors in the oracle: a zero-length topic name with no Topic
 //! Alias, and a Subscription Identifier of zero. Both are transcribed exactly
-//! and written up in `docs/upstream/` for filing. See the notes on
+//! and written up in `kairos-upstream/drafts/` for filing. See the notes on
 //! [`PublishInfo::topic_name`] and the property walk.
 
 use crate::ack::{AckError, PacketInfo, bounded};
@@ -671,7 +671,7 @@ mod tests {
     /// Two protocol errors MQTT 5.0 names that coreMQTT does not enforce.
     ///
     /// Both are transcribed because the C is the oracle, and both are written
-    /// up in `docs/upstream/` for filing. Pinned here so that a later "tidy-up"
+    /// up in `kairos-upstream/drafts/` for filing. Pinned here so that a later "tidy-up"
     /// that added either check would part the arms with nothing else failing —
     /// and so that the divergence is a recorded decision rather than an
     /// oversight a reader has to rediscover.

@@ -356,7 +356,7 @@ fn the_publish_property_table_is_the_specification() {
 /// The two places coreMQTT is more permissive than MQTT 5.0, read off the
 /// trace.
 ///
-/// Findings, not fixtures: both are written up in `docs/upstream/` for the
+/// Findings, not fixtures: both are written up in `kairos-upstream/drafts/` for the
 /// owner to file. Asserted from the CHECKED-IN TRACE rather than from our own
 /// code, so the day the pinned oracle changes its mind, this says so.
 #[test]

@@ -410,7 +410,7 @@ fn walk_ack_properties(properties: &[u8], property_length: u32) -> Result<(), Ac
 /// So a stock client refuses a specification-conformant UNSUBACK from a broker
 /// reporting an unsubscribe for a filter that was not subscribed. The behaviour
 /// is transcribed exactly, because this is the oracle; it is written up in
-/// `docs/upstream/` for the owner to file.
+/// `kairos-upstream/drafts/` for the owner to file.
 fn read_suback_status(reason_codes: &[u8]) -> Result<(), AckError> {
     for &code in reason_codes {
         match code {

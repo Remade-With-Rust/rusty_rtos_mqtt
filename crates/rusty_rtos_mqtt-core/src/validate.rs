@@ -32,7 +32,7 @@
 //!    brace apart, and dedupes.
 //!
 //! All three are transcribed as they stand, pinned by unit tests, and written
-//! up in `docs/upstream/`.
+//! up in `kairos-upstream/drafts/`.
 //!
 //! # Two statuses, mixed by who refused rather than by what was wrong
 //!
@@ -639,7 +639,7 @@ mod tests {
 
     /// Three places the writing side is laxer than the library's own reader.
     ///
-    /// Findings, not fixtures, and written up in `docs/upstream/`. Pinned from
+    /// Findings, not fixtures, and written up in `kairos-upstream/drafts/`. Pinned from
     /// **both** directions, because "the library already gets this right
     /// somewhere else" is what makes an upstream report hard to dismiss — the
     /// same shape as the acknowledgement reason codes.

@@ -843,9 +843,7 @@ mod tests {
     ///
     /// So the property is worth stating: the bound on every write is not code
     /// that can be got wrong. The size check in front of it asked the same
-    /// question twice and is gone; the slice `take` hands out is the answer. A
-    /// C builder has only the check, and a one-byte slip in it is a one-byte
-    /// out-of-bounds write.
+    /// question twice and is gone; the slice `take` hands out is the answer.
     ///
     /// Proven by sweeping every adder against every buffer size it could
     /// plausibly meet, and asserting the two things that must hold whatever the

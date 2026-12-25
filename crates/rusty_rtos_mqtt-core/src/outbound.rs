@@ -26,7 +26,7 @@
 //! checks all four against **one shared table of ten**. So coreMQTT will not
 //! *send* a PUBACK carrying `0x92` and will happily *accept* one, and the half
 //! that is right is this one. Both are transcribed; the divergence is written
-//! up in `docs/upstream/`.
+//! up in `kairos-upstream/drafts/`.
 
 use crate::header::{
     MAX_REMAINING_LENGTH, REMAINING_LENGTH_INVALID, encode_variable_length, packet,

@@ -43,9 +43,11 @@ deserializers (~586), the CONNACK path (~566), the incoming PUBLISH (~466) and
 the DISCONNECT in both directions (~505), the CONNECT (~348), the outgoing
 PUBLISH (~584), SUBSCRIBE/UNSUBSCRIBE/the acks/PINGREQ (~604) and the transport
 reader (~114); and, out of `core_mqtt_serializer_private.c`, the property
-primitives (~309 lines) and the fixed-header writers (~180). 38.4 % of the
-library — **every packet a broker can
-send and every packet a client can send**, which is the whole wire codec.
+primitives (~309 lines) and the fixed-header writers (~180). With those came
+**every packet a broker can send and every packet a client can send**, the whole
+wire codec; the property validators, builders and reader, the context, the send
+plumbing, the connection and the receive loop followed, and `oracle/coverage.py`
+counts 218 of 218 functions.
 
 | ours | coreMQTT | note |
 |---|---|---|
@@ -148,10 +150,8 @@ SUBSCRIBE, UNSUBSCRIBE, the acknowledgements and PINGREQ, in `outbound`:
 | `subscription_options(&Subscription)` | the options byte built inline | five decisions in six bits |
 | `Subscription { topic_filter, qos, no_local, retain_as_published, retain_handling }` | `MQTTSubscribeInfo_t` | one struct for both list packets, as the C's is |
 
-**Not built:** the outgoing property validators and the context helpers (~1,797
-lines of `core_mqtt_serializer.c`), `core_mqtt_prop_*.c` (2,056 for the MQTT 5
-property builders) and `core_mqtt.c` (5,618). This crate can build and read every
-MQTT packet; it cannot yet run a connection.
+**Not built:** nothing of coreMQTT. What is left is around it: its CMock
+vectors, and a run against a real broker.
 
 ## 4. Roadmap
 

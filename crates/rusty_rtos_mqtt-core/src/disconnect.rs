@@ -116,7 +116,7 @@ impl From<AckError> for DisconnectError {
 /// a server may send. It is in neither arm of the C's switch, so a client that
 /// receives it answers `MQTTBadResponse` — treating a conformant disconnection
 /// as a malformed packet. Transcribed exactly, because the C is the oracle, and
-/// written up in `docs/upstream/` for filing.
+/// written up in `kairos-upstream/drafts/` for filing.
 #[must_use]
 pub fn reason_code_allowed(reason_code: u8, incoming: bool) -> bool {
     match reason_code {
@@ -503,7 +503,7 @@ mod tests {
         assert!(
             !reason_code_allowed(0x9F, true),
             "0x9F, 'connection rate exceeded', is now accepted from a server -- \
-             the upstream defect may be fixed, and the draft in docs/upstream/ \
+             the upstream defect may be fixed, and the draft in kairos-upstream/drafts/ \
              needs revisiting"
         );
     }

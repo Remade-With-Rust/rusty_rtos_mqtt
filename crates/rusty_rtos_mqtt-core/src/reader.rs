@@ -44,7 +44,7 @@
 //! "malformed" from one reader and "call me again" from the other.
 //!
 //! That is not a difference this crate invented; it is transcribed, and it is
-//! written up in `docs/upstream/`.
+//! written up in `kairos-upstream/drafts/`.
 
 use crate::header::{REMAINING_LENGTH_INVALID, incoming_packet_valid};
 

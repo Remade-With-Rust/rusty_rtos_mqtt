@@ -26,7 +26,7 @@
 //!
 //! A client subscribed to `+/+` silently never receives messages published to
 //! `a/`. Transcribed as it stands, pinned by
-//! [`tests`](self), and written up in `docs/upstream/`.
+//! [`tests`](self), and written up in `kairos-upstream/drafts/`.
 //!
 //! # Why the differential prints a grid
 //!
@@ -278,7 +278,7 @@ fn status_codes<'a>(packet: &PacketInfo<'a>, expected: u8) -> Result<&'a [u8], A
 ///
 /// One entry is missing in the C: `12`, `MQTTEndOfProperties`, which
 /// `MQTT_GetNextPropertyType` returns at the end of every property walk, prints
-/// as `Invalid MQTT Status code`. Transcribed, and in `docs/upstream/`.
+/// as `Invalid MQTT Status code`. Transcribed, and in `kairos-upstream/drafts/`.
 #[must_use]
 pub const fn status_name(code: u8) -> &'static str {
     match code {

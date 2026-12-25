@@ -32,7 +32,7 @@ Twenty-four proven slices, each diffed against coreMQTT v5.0.2 compiled
 toolchain.
 
 ```sh
-cargo test -p rusty_rtos_mqtt-core      # 203 tests
+cargo test -p rusty_rtos_mqtt-core      # 208 tests
 python oracle/coverage.py --check       # 218 / 218, 100 %
 ```
 
