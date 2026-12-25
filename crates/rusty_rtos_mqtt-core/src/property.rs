@@ -322,6 +322,15 @@ impl<'a> PropertyReader<'a> {
 /// [`PropertyError::BadResponse`] for a value that is too large, encoded in too
 /// many bytes, encoded non-minimally, or truncated.
 pub fn decode_variable_length(buffer: &[u8]) -> Result<u32, PropertyError> {
+    // One byte without its top bit is the whole answer: it ends the encoding,
+    // it is in range and it cannot be a longer spelling of anything. Nearly
+    // every length on the wire is one.
+    if let Some(&byte) = buffer.first() {
+        if byte & 0x80 == 0 {
+            return Ok(u32::from(byte));
+        }
+    }
+
     let mut remaining_length: u32 = 0;
     let mut multiplier: u32 = 1;
     let mut bytes_decoded: usize = 0;
