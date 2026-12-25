@@ -223,36 +223,16 @@ pub fn deserialize_publish<'a>(
     let qos_bytes = if qos == QoS::AtMostOnce { 0usize } else { 2 };
     let after_id = after_topic.saturating_add(qos_bytes);
 
-    let (properties, property_length) =
+    // The payload is what is left. The C works out where it starts and how long
+    // it is with a five-term subtraction from the remaining length, on a
+    // `uint32_t` that would WRAP if any term were too large. The property
+    // reader is already holding the slice that runs from the property length to
+    // the end of the packet, so here it is the tail of that slice, and there is
+    // no arithmetic to go wrong.
+    // `the_remaining_length_floors_are_the_slice_bounds_restated` pins that the
+    // parts still add up to the remaining length.
+    let (properties, payload) =
         read_publish_properties(packet, after_id, qos, topic_name_length, topic_alias_max)?;
-
-    // The payload is what is left: the remaining length, less the topic and its
-    // two length bytes, less the property section and the bytes that encode its
-    // length, less the packet identifier when there is one.
-    //
-    // The C does this on a `uint32_t` and would WRAP if any term were too
-    // large. Ours saturates -- and `the_payload_length_can_never_underflow`
-    // pins that the two agree, because the checks above make the difference
-    // unreachable rather than merely unlikely.
-    let encoded = variable_length_encoded_size(property_length);
-    let consumed = u32::from(topic_name_length)
-        .saturating_add(2)
-        .saturating_add(property_length)
-        .saturating_add(encoded)
-        .saturating_add(qos_bytes as u32);
-    let payload_length = packet.remaining_length.saturating_sub(consumed);
-
-    // `payload_at + payload_length` is `remaining_length` exactly, by the
-    // arithmetic just above -- and the property section's own slice already
-    // required that much of the buffer to exist. So this `?` CANNOT fire: it is
-    // the same bound, checked later. Kept because every read in this module
-    // goes through `bounded` and an exception would be the thing a reader
-    // stopped trusting; `the_remaining_length_floors_are_the_slice_bounds_restated`
-    // asserts the identity that makes it unreachable.
-    let payload_at = after_id
-        .saturating_add(encoded as usize)
-        .saturating_add(property_length as usize);
-    let payload = bounded(packet.remaining_data, payload_at, payload_length)?;
 
     Ok(PublishInfo {
         qos,
@@ -329,14 +309,14 @@ fn check_remaining_length(
     Ok(())
 }
 
-/// `deserializePublishProperties`: the section, and how long it claimed to be.
+/// `deserializePublishProperties`: the section, and the payload behind it.
 fn read_publish_properties<'a>(
     packet: &PacketInfo<'a>,
     at: usize,
     qos: QoS,
     topic_name_length: u16,
     topic_alias_max: u16,
-) -> Result<(&'a [u8], u32), PublishError> {
+) -> Result<(&'a [u8], &'a [u8]), PublishError> {
     // The C's own bound: what is left after the topic and the packet id. Note
     // it answers BadParameter rather than BadResponse for both of these, though
     // a broker chose the numbers -- see `PublishError::BadParameter`.
@@ -372,10 +352,15 @@ fn read_publish_properties<'a>(
             .saturating_add(encoded),
     )?;
 
-    let properties = bounded(section, encoded as usize, property_length)?;
+    let body = section
+        .get(encoded as usize..)
+        .ok_or(PublishError::BadResponse)?;
+    let (properties, payload) = body
+        .split_at_checked(property_length as usize)
+        .ok_or(PublishError::BadResponse)?;
     walk_publish_properties(properties, property_length, topic_alias_max)?;
 
-    Ok((properties, property_length))
+    Ok((properties, payload))
 }
 
 /// The eight properties of MQTT 5.0 §3.3.2.3, in the C's order.
