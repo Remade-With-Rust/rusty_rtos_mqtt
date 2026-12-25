@@ -358,7 +358,9 @@ fn read_publish_properties<'a>(
     let (properties, payload) = body
         .split_at_checked(property_length as usize)
         .ok_or(PublishError::BadResponse)?;
-    walk_publish_properties(properties, property_length, topic_alias_max)?;
+    if property_length > 0 {
+        walk_publish_properties(properties, property_length, topic_alias_max)?;
+    }
 
     Ok((properties, payload))
 }

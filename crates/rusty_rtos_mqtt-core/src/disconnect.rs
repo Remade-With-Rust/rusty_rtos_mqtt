@@ -209,7 +209,9 @@ pub fn deserialize_disconnect<'a>(
     }
 
     let properties = bounded(after_reason, encoded as usize, property_length)?;
-    walk_incoming_properties(properties, property_length)?;
+    if property_length > 0 {
+        walk_incoming_properties(properties, property_length)?;
+    }
 
     Ok(Disconnect {
         reason_code: Some(reason_code),

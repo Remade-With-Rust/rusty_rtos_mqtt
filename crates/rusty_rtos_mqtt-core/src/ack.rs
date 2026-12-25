@@ -288,7 +288,9 @@ fn decode_pub_ack_properties(body: &[u8]) -> Result<&[u8], AckError> {
     }
 
     let properties = bounded(body, encoded as usize, property_length)?;
-    walk_ack_properties(properties, property_length)?;
+    if property_length > 0 {
+        walk_ack_properties(properties, property_length)?;
+    }
     Ok(properties)
 }
 
@@ -357,7 +359,9 @@ fn deserialize_sub_unsub_ack_properties(after_id: &[u8]) -> Result<(&[u8], usize
     }
 
     let properties = bounded(after_id, encoded as usize, property_length)?;
-    walk_ack_properties(properties, property_length)?;
+    if property_length > 0 {
+        walk_ack_properties(properties, property_length)?;
+    }
 
     Ok((
         properties,
