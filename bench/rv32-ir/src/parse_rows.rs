@@ -78,6 +78,28 @@ fn topics(topics: &[&[u8]], filters: &[&[u8]], n: u32) -> u64 {
     u64::from(h)
 }
 
+/// 200 bytes of topic name; the length rows take their prefix from it.
+pub const LONG: &[u8; 200] = b"\
+devices/8f3a21c0/building-7/floor-03/room-0311/rack-12/shelf-04/slot-\
+09/module-b/channel-2/sensor/temperature/calibrated/celsius/average/o\
+ver/the/last/fifteen/minutes/reported/by/the/gateway/of/floor3";
+
+/// One pair, over and over: a filter that is the topic name (`hit`), or the
+/// same but for its last character. What a subscription without a wildcard
+/// costs by length, which the grids above hold one pair of.
+fn topic_whole(len: usize, hit: bool, n: u32) -> u64 {
+    let mut filter = *LONG;
+    if !hit {
+        filter[len - 1] ^= 1;
+    }
+    let mut h = 1;
+    for _ in 0..n {
+        let (t, f) = black_box((&LONG[..len], &filter[..len]));
+        h = mix(h, matches(t, f).map_or(3, |yes| 1 + u32::from(yes)));
+    }
+    u64::from(h)
+}
+
 // ---- fixed headers -------------------------------------------------------
 
 const HEADERS_COMMON: &[&[u8]] = &[
@@ -487,6 +509,12 @@ fn full_table(n: u32) -> u64 {
 pub fn run() {
     row("topic_common", || topics(TOPICS_COMMON, FILTERS_COMMON, reps(100)));
     row("topic_odd", || topics(TOPICS_ODD, FILTERS_ODD, reps(50)));
+    row("topic_hit_6", || topic_whole(6, true, reps(100)));
+    row("topic_hit_22", || topic_whole(22, true, reps(100)));
+    row("topic_hit_40", || topic_whole(40, true, reps(100)));
+    row("topic_hit_200", || topic_whole(200, true, reps(100)));
+    row("topic_near_6", || topic_whole(6, false, reps(100)));
+    row("topic_near_40", || topic_whole(40, false, reps(100)));
     row("header_common", || headers(HEADERS_COMMON, reps(500)));
     row("header_odd", || headers(HEADERS_ODD, reps(500)));
     row("varint_common", || header_reads(HEADERS_COMMON, reps(300)));

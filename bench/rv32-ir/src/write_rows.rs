@@ -1,4 +1,5 @@
 //! What leaves: the property builder and every packet writer.
+use crate::parse_rows::LONG;
 use crate::rig::row;
 use crate::{mix, reps};
 use core::hint::black_box;
@@ -282,6 +283,20 @@ fn build_odd(n: u32) -> u64 {
     u64::from(h)
 }
 
+/// One response topic of `len` bytes, which is also searched for wildcards.
+fn response(len: usize, n: u32) -> u64 {
+    let mut b = [0u8; 256];
+    let mut h = 1;
+    for k in 0..n {
+        if let Ok(mut p) = PropertyBuilder::new(&mut b) {
+            let answer = p.response_topic(black_box(&LONG[..len]), black_box(Some(0x30)));
+            h = mix(h, answer.map_or_else(|e| 2 + e as u32, |()| 1));
+            h = mix(wrote(h, k == 0, p.section()), p.fields());
+        }
+    }
+    u64::from(h)
+}
+
 pub fn run() {
     row("encode_common", || encodes(LENGTHS_COMMON, reps(500)));
     row("encode_odd", || encodes(LENGTHS_ODD, reps(500)));
@@ -291,4 +306,8 @@ pub fn run() {
     row("control_out_odd", || control_odd(reps(200)));
     row("build_common", || build(reps(300)));
     row("build_odd", || build_odd(reps(100)));
+    row("response_8", || response(8, reps(100)));
+    row("response_32", || response(32, reps(100)));
+    row("response_64", || response(64, reps(100)));
+    row("response_200", || response(200, reps(100)));
 }
