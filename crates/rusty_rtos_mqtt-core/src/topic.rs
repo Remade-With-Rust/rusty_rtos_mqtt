@@ -86,41 +86,20 @@ pub fn matches(topic: &[u8], filter: &[u8]) -> Result<bool, TopicError> {
     Ok(match_filter(topic, filter))
 }
 
-/// `matchEndWildcardsSpecialCases`: the two shapes where a filter that has run
-/// on past the end of the topic name still matches.
-fn match_end_wildcards(filter: &[u8], at: usize) -> bool {
-    let length = filter.len();
-    let mut found = false;
-
-    // `sport` against `sport/#`: the multi-level wildcard stands for the
-    // parent level as well as its children.
-    if length >= 3
-        && at == length.wrapping_sub(3)
-        && filter.get(at.wrapping_add(1)).copied() == Some(b'/')
-        && filter.get(at.wrapping_add(2)).copied() == Some(b'#')
-    {
-        found = true;
+/// The topic name has run out and `rest` is what is left of the filter, `last`
+/// being the character of both that was just agreed on. Either the filter ran
+/// out too, or it is one of `matchEndWildcardsSpecialCases`: the two shapes
+/// where a filter that has run on past the end of the topic name still matches.
+fn match_end(last: u8, rest: &[u8]) -> bool {
+    match rest {
+        [] => true,
+        // `sport/` against `sport/+` or `sport/#`.
+        [b'+' | b'#'] => last == b'/',
+        // `sport` against `sport/#`: the multi-level wildcard stands for the
+        // parent level as well as its children.
+        [b'/', b'#'] => true,
+        _ => false,
     }
-
-    // `sport/` against `sport/+` or `sport/#`.
-    // Saturating as defence in depth, not because a test needs it. A
-    // one-character filter is the only length that makes `length - 2`
-    // saturate, and wrapping it instead leaves all 99 tests passing --
-    // because that case cannot arrive here. `filter_index` is bounded by
-    // `filter.len()`, so a one-byte filter pins it at zero; a zero
-    // `filter_index` means no wildcard step has run, so `name_index` is zero
-    // too; and `name_index == topic.len() - 1` then makes the topic one byte
-    // as well, which `matches` has already answered with its exact-match
-    // shortcut. The saturation holds only while that chain does, and it
-    // costs one conditional move, so it stays.
-    if at == length.saturating_sub(2) && filter.get(at).copied() == Some(b'/') {
-        found = matches!(
-            filter.get(at.wrapping_add(1)).copied(),
-            Some(b'+') | Some(b'#')
-        );
-    }
-
-    found
 }
 
 /// What [`match_wildcards`] decided, and whether the walk should stop.
@@ -173,8 +152,8 @@ fn match_wildcards(topic: &[u8], filter: &[u8], name_index: usize, filter_index:
             // Both go on. The name index already sits on the separator, so
             // only the filter index needs moving -- and THIS is where the two
             // indices stop moving together, which is the defect in the module
-            // note: `match_end_wildcards` is written in terms of the filter
-            // index and no longer lines up.
+            // note: `match_end` asks about what is left of the FILTER, and it is
+            // only asked when a character of the two has just agreed.
             return Step {
                 stop: false,
                 matched: false,
@@ -221,14 +200,11 @@ fn match_filter(topic: &[u8], filter: &[u8]) -> bool {
 
     while let (Some(name), Some(want)) = (topic.get(name_index), filter.get(filter_index)) {
         if name == want {
-            let at = filter_index;
             name_index = name_index.wrapping_add(1);
             filter_index = filter_index.wrapping_add(1);
 
-            // The topic name has been consumed but the filter has not: the
-            // filter may still end in a wildcard that covers it.
-            if name_index == topic.len() && match_end_wildcards(filter, at) {
-                return true;
+            if name_index == topic.len() {
+                return match_end(*name, filter.get(filter_index..).unwrap_or_default());
             }
         } else {
             let step = match_wildcards(topic, filter, name_index, filter_index);
@@ -242,8 +218,7 @@ fn match_filter(topic: &[u8], filter: &[u8]) -> bool {
         }
     }
 
-    // Both ran out together, which is how `sport/+/player` matches
-    // `sport/hockey/player`.
+    // Both ran out together, which is how `sport/+` matches `sport/hockey`.
     name_index == topic.len() && filter_index == filter.len()
 }
 
