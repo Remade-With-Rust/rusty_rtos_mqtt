@@ -680,7 +680,9 @@ impl<'a> PropertyBuilder<'a> {
         topic: &[u8],
         packet_type: Option<u8>,
     ) -> Result<(), BuilderError> {
-        if topic.contains(&b'#') || topic.contains(&b'+') {
+        // One walk for the two of them; a topic name is short enough that a
+        // word-at-a-time search spends its time getting ready.
+        if topic.iter().any(|byte| matches!(byte, b'#' | b'+')) {
             return Err(BuilderError::BadValue);
         }
 
