@@ -127,36 +127,45 @@ pub const fn variable_length_encoded_size(length: u32) -> u32 {
 /// answers instead.
 #[must_use]
 pub fn encode_variable_length(destination: &mut [u8], length: u32) -> usize {
-    let needed = variable_length_encoded_size(length) as usize;
-
-    if destination.len() < needed {
-        return 0;
-    }
-
-    let mut remaining = length;
-    let mut written = 0usize;
-
-    loop {
-        let mut byte = (remaining % 128) as u8;
-        remaining /= 128;
-
-        // The top bit says "another byte follows".
-        if remaining > 0 {
-            byte |= 0x80;
-        }
-
-        let Some(slot) = destination.get_mut(written) else {
-            return written;
+    // One byte below 128, which is every property section, every
+    // acknowledgement and most packets a device sends.
+    if length < 128 {
+        return match destination.first_mut() {
+            Some(slot) => {
+                *slot = length as u8;
+                1
+            }
+            None => 0,
         };
-        *slot = byte;
-        written = written.saturating_add(1);
-
-        if remaining == 0 {
-            break;
-        }
     }
 
-    written
+    let needed = variable_length_encoded_size(length) as usize;
+    let Some(slots) = destination.get_mut(..needed) else {
+        return 0;
+    };
+    let mut remaining = length;
+
+    for slot in slots.iter_mut() {
+        // The top bit says "another byte follows".
+        *slot = (remaining as u8) | 0x80;
+        remaining >>= 7;
+    }
+
+    if remaining == 0 {
+        if let Some(last) = slots.last_mut() {
+            *last &= 0x7F;
+        }
+        return needed;
+    }
+
+    // Past what MQTT can carry, where the C's loop runs on for a fifth byte.
+    match destination.get_mut(needed) {
+        Some(slot) => {
+            *slot = remaining as u8;
+            needed.saturating_add(1)
+        }
+        None => needed,
+    }
 }
 
 /// `incomingPacketValid`: is this a packet type a broker may send us?

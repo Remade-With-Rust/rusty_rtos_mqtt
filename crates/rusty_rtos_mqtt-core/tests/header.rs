@@ -341,3 +341,59 @@ fn every_length_round_trips() {
         assert_eq!(header.header_length, written + 1);
     }
 }
+
+/// `encodeVariableLength` as the C writes it: one byte a pass until nothing is
+/// left. The crate's answers one byte without a loop and fills a sized slice
+/// for the rest, so the loop stays here to be compared with.
+fn encode_one_byte_a_pass(destination: &mut [u8], length: u32) -> usize {
+    if destination.len() < variable_length_encoded_size(length) as usize {
+        return 0;
+    }
+
+    let (mut remaining, mut written) = (length, 0usize);
+
+    loop {
+        let byte = (remaining % 128) as u8;
+        remaining /= 128;
+
+        if written == destination.len() {
+            return written;
+        }
+        destination[written] = if remaining > 0 { byte | 0x80 } else { byte };
+        written += 1;
+
+        if remaining == 0 {
+            return written;
+        }
+    }
+}
+
+/// Both ends of every width, a stride across the whole of `u32` (the lengths
+/// past the protocol's maximum included, where the loop runs on for a fifth
+/// byte) and every destination from nothing to one byte more than it takes.
+#[test]
+fn the_encoder_writes_what_the_loop_writes() {
+    let edges = [7u32, 14, 21, 28].map(|bits| 1u32 << bits);
+    let lengths = edges
+        .into_iter()
+        .flat_map(|edge| [edge - 1, edge, edge + 1])
+        .chain([0, 1, 300, u32::MAX])
+        .chain((0..u32::MAX).step_by(1_000_003));
+    let mut checked = 0usize;
+
+    for length in lengths {
+        for room in 0..=6usize {
+            let (mut ours, mut theirs) = ([0xCCu8; 6], [0xCCu8; 6]);
+            let written = encode_variable_length(&mut ours[..room], length);
+
+            assert_eq!(
+                (written, ours),
+                (encode_one_byte_a_pass(&mut theirs[..room], length), theirs),
+                "{length} into {room} bytes"
+            );
+            checked += 1;
+        }
+    }
+
+    assert!(checked > 30_000, "only {checked} cases");
+}
