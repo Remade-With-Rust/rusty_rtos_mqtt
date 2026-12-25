@@ -276,6 +276,8 @@ impl<'a> MqttContext<'a> {
     /// `index` is the transport's own count, so a transport that claims more
     /// than it was given can put it past the buffer; the clamp is what keeps
     /// that a wrong answer from the transport and not a panic here.
+    /// What such a transport left past the bytes it did deliver stays where it
+    /// is, where the C would have slid it down with the rest.
     fn consume(&mut self, total: usize) {
         let received = self.index.min(self.network.len());
         self.index = self.index.saturating_sub(total);

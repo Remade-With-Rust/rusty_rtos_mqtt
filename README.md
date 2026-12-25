@@ -43,7 +43,7 @@ flashed" means no chip has run it.
 
 ## Status
 
-**Complete.** Twenty-four proven slices and 208 tests, and
+**Complete.** Twenty-four proven slices and 210 tests, and
 `python oracle/coverage.py --check` fails if the ledger names a function the
 pinned source does not have.
 
@@ -81,7 +81,7 @@ from the pinned checkout at `04845c6a`. Every C arm's trace is checked in, so CI
 needs no C toolchain.
 
 ```sh
-cargo test -p rusty_rtos_mqtt-core      # 208 tests
+cargo test -p rusty_rtos_mqtt-core      # 210 tests
 python oracle/coverage.py --check       # 218 / 218
 ```
 
