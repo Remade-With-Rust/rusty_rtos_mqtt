@@ -68,13 +68,6 @@ pub fn matches(topic: &[u8], filter: &[u8]) -> Result<bool, TopicError> {
         return Err(TopicError::BadParameter);
     }
 
-    // An exact match first, which is both the common case and the only way a
-    // filter containing a wildcard character matches a topic containing the
-    // same character literally.
-    if topic.len() == filter.len() && topic == filter {
-        return Ok(true);
-    }
-
     // §4.7.2: a topic beginning with `$` is not matched by a filter beginning
     // with a wildcard, so `$SYS/broker` is invisible to `#`.
     let filter_starts_with_wildcard = matches!(filter.first().copied(), Some(b'+') | Some(b'#'));
@@ -390,19 +383,19 @@ mod tests {
         assert_eq!(matches(b"/finance", b"+/+"), Ok(true));
     }
 
-    /// The exact-match shortcut is an optimisation, not a rule.
+    /// A topic name matches itself, with no exact-match test in front.
     ///
-    /// This started as a poison that did not fire: deleting the `strncmp` fast
-    /// path changed no answer anywhere in the differential. It is worth
-    /// knowing rather than guessing, because the shortcut is also the only
+    /// The C compares the two strings whole before it walks them. That is worth
+    /// knowing about rather than guessing, because it looks like the only
     /// reason a filter containing a literal `+` matches a topic containing one
-    /// — or so it looks, and it is not so.
+    /// — and it is not so.
     ///
     /// Every string over `{a, /, +, #, $}` up to length four is its own topic
-    /// name and its own filter, and the general walk matches all of them
-    /// without help. So the fast path is what its name says.
+    /// name and its own filter, and the walk matches all of them without help.
+    /// So the comparison is an optimisation there, and a cost here: a byte of
+    /// `memcmp` on rv32imac is as dear as a byte of the walk.
     #[test]
-    fn the_exact_match_shortcut_never_changes_an_answer() {
+    fn a_name_matches_itself_without_an_exact_match_first() {
         let alphabet = *b"a/+#$";
         let mut checked = 0usize;
 
@@ -418,18 +411,10 @@ mod tests {
                     value /= alphabet.len();
                 }
 
-                // What the public entry point says, shortcut and all.
                 assert_eq!(
                     matches(&word, &word),
                     Ok(true),
                     "{:?} does not match itself",
-                    String::from_utf8_lossy(&word)
-                );
-
-                // And what the walk says on its own, which is the same.
-                assert!(
-                    match_filter(&word, &word),
-                    "{:?} needs the shortcut to match itself",
                     String::from_utf8_lossy(&word)
                 );
 
@@ -458,8 +443,7 @@ mod tests {
     /// A wildcard character is only a wildcard where a wildcard may be.
     ///
     /// `a+/b` contains a literal `+`, because a wildcard must start a filter or
-    /// follow a `/`. The exact-match path is what lets such a filter match at
-    /// all.
+    /// follow a `/`. Such a filter matches the one name that is the same string.
     #[test]
     fn a_wildcard_out_of_position_is_an_ordinary_character() {
         assert_eq!(matches(b"sport+", b"sport+"), Ok(true));
