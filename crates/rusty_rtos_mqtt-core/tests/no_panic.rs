@@ -1,7 +1,7 @@
 //! K7's no-panic and invariant gate for the MQTT publish state machine.
 //!
-//! This module takes no bytes from the network, so it looks safer than the
-//! parsers. It is not: **the packet ids it is driven with come from the
+//! The state machine takes no bytes from the network, so it looks safer than
+//! the parsers. It is not: **the packet ids it is driven with come from the
 //! broker**. Every PUBACK, PUBREC, PUBREL and PUBCOMP carries an id chosen by
 //! whoever is on the other end of the socket, and each one indexes a record
 //! array. An id that is unexpected, repeated, or simply never sent by us is an
