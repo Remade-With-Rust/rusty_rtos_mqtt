@@ -216,41 +216,35 @@ fn match_wildcards(topic: &[u8], filter: &[u8], name_index: usize, filter_index:
 
 /// `matchTopicFilter`: walk the two strings together.
 fn match_filter(topic: &[u8], filter: &[u8]) -> bool {
-    let mut matched = false;
-    let mut stop = false;
     let mut name_index = 0usize;
     let mut filter_index = 0usize;
 
-    while name_index < topic.len() && filter_index < filter.len() {
-        if topic.get(name_index) == filter.get(filter_index) {
+    while let (Some(name), Some(want)) = (topic.get(name_index), filter.get(filter_index)) {
+        if name == want {
+            let at = filter_index;
+            name_index = name_index.wrapping_add(1);
+            filter_index = filter_index.wrapping_add(1);
+
             // The topic name has been consumed but the filter has not: the
             // filter may still end in a wildcard that covers it.
-            if name_index == topic.len().wrapping_sub(1) {
-                matched = match_end_wildcards(filter, filter_index);
+            if name_index == topic.len() && match_end_wildcards(filter, at) {
+                return true;
             }
         } else {
             let step = match_wildcards(topic, filter, name_index, filter_index);
-            stop = step.stop;
-            matched = step.matched;
-            name_index = step.name_index;
-            filter_index = step.filter_index;
-        }
 
-        if matched || stop {
-            break;
-        }
+            if step.stop {
+                return step.matched;
+            }
 
-        name_index = name_index.wrapping_add(1);
-        filter_index = filter_index.wrapping_add(1);
+            name_index = step.name_index.wrapping_add(1);
+            filter_index = step.filter_index.wrapping_add(1);
+        }
     }
 
-    if !matched {
-        // Both ran out together, which is how `sport/+/player` matches
-        // `sport/hockey/player`.
-        matched = name_index == topic.len() && filter_index == filter.len();
-    }
-
-    matched
+    // Both ran out together, which is how `sport/+/player` matches
+    // `sport/hockey/player`.
+    name_index == topic.len() && filter_index == filter.len()
 }
 
 /// `MQTT_GetSubAckStatusCodes`: the reason codes in a SUBACK, without
