@@ -32,7 +32,7 @@ use crate::header::{
     MAX_REMAINING_LENGTH, REMAINING_LENGTH_INVALID, encode_variable_length, packet,
     variable_length_encoded_size,
 };
-use crate::property::encode_string;
+use crate::property::{put_section, put_string};
 use crate::state::QoS;
 use crate::writer::{PINGREQ, serialize_subscribe_header, serialize_unsubscribe_header};
 
@@ -195,23 +195,23 @@ pub fn serialize_subscribe(
     let property_length = section_length(properties)?;
     let packet_size = validate_list(subscriptions, packet_id, remaining_length, destination)?;
 
-    let mut at = serialize_subscribe_header(destination, remaining_length, packet_id);
+    let at = serialize_subscribe_header(destination, remaining_length, packet_id);
 
     if at == 0 {
         return Err(OutboundError::NoMemory);
     }
 
-    at = put_section(destination, at, properties, property_length)?;
+    let rest = destination.get_mut(at..).ok_or(OutboundError::NoMemory)?;
+    let mut rest = put_section(rest, properties, property_length).ok_or(OutboundError::NoMemory)?;
 
     for subscription in subscriptions {
-        at = put_string(destination, at, subscription.topic_filter)?;
+        let after = put_string(rest, subscription.topic_filter).ok_or(OutboundError::NoMemory)?;
+        let (options, after) = after.split_first_mut().ok_or(OutboundError::NoMemory)?;
 
-        let slot = destination.get_mut(at).ok_or(OutboundError::NoMemory)?;
-        *slot = subscription_options(subscription);
-        at = at.saturating_add(1);
+        *options = subscription_options(subscription);
+        rest = after;
     }
 
-    let _ = at;
     Ok(packet_size)
 }
 
@@ -230,19 +230,19 @@ pub fn serialize_unsubscribe(
     let property_length = section_length(properties)?;
     let packet_size = validate_list(subscriptions, packet_id, remaining_length, destination)?;
 
-    let mut at = serialize_unsubscribe_header(destination, remaining_length, packet_id);
+    let at = serialize_unsubscribe_header(destination, remaining_length, packet_id);
 
     if at == 0 {
         return Err(OutboundError::NoMemory);
     }
 
-    at = put_section(destination, at, properties, property_length)?;
+    let rest = destination.get_mut(at..).ok_or(OutboundError::NoMemory)?;
+    let mut rest = put_section(rest, properties, property_length).ok_or(OutboundError::NoMemory)?;
 
     for subscription in subscriptions {
-        at = put_string(destination, at, subscription.topic_filter)?;
+        rest = put_string(rest, subscription.topic_filter).ok_or(OutboundError::NoMemory)?;
     }
 
-    let _ = at;
     Ok(packet_size)
 }
 
@@ -254,45 +254,6 @@ fn section_length(properties: &[u8]) -> Result<u32, OutboundError> {
     }
 
     Ok(length)
-}
-
-fn put_section(
-    destination: &mut [u8],
-    at: usize,
-    section: &[u8],
-    length: u32,
-) -> Result<usize, OutboundError> {
-    let rest = destination.get_mut(at..).ok_or(OutboundError::NoMemory)?;
-    let encoded = encode_variable_length(rest, length);
-
-    if encoded == 0 {
-        return Err(OutboundError::NoMemory);
-    }
-
-    let body_at = at.saturating_add(encoded);
-
-    if section.is_empty() {
-        return Ok(body_at);
-    }
-
-    let end = body_at.saturating_add(section.len());
-    let slot = destination
-        .get_mut(body_at..end)
-        .ok_or(OutboundError::NoMemory)?;
-    slot.copy_from_slice(section);
-    Ok(end)
-}
-
-fn put_string(destination: &mut [u8], at: usize, value: &[u8]) -> Result<usize, OutboundError> {
-    let length = u16::try_from(value.len()).map_err(|_| OutboundError::BadParameter)?;
-    let rest = destination.get_mut(at..).ok_or(OutboundError::NoMemory)?;
-    let written = encode_string(rest, Some(value), length);
-
-    if written == 0 {
-        return Err(OutboundError::NoMemory);
-    }
-
-    Ok(at.saturating_add(written))
 }
 
 /// `validateReasonCodeForAck`: may this acknowledgement carry this reason code?
@@ -444,8 +405,8 @@ pub fn serialize_ack(
     *slot = [packet_id.to_be_bytes()[0], packet_id.to_be_bytes()[1], code];
     at = at.saturating_add(3);
 
-    at = put_section(destination, at, properties, property_length)?;
-    let _ = at;
+    let rest = destination.get_mut(at..).ok_or(OutboundError::NoMemory)?;
+    put_section(rest, properties, property_length).ok_or(OutboundError::NoMemory)?;
 
     Ok(packet_size)
 }

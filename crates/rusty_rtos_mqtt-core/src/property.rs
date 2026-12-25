@@ -33,7 +33,9 @@
 //! value that is too large. Reusing either for the other would be wrong in a
 //! way no single-function test would show, so both are transcribed.
 
-use crate::header::{REMAINING_LENGTH_INVALID, variable_length_encoded_size};
+use crate::header::{
+    REMAINING_LENGTH_INVALID, encode_variable_length, variable_length_encoded_size,
+};
 
 /// Why a property read was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,6 +405,46 @@ pub fn encode_string(destination: &mut [u8], source: Option<&[u8]>, length: u16)
     }
 
     total
+}
+
+/// A length-prefixed string at the front of `rest`, and the room after it.
+///
+/// `None` when it does not fit, or when it is longer than two bytes can say; a
+/// caller that tells the two apart asks about the length first. Handing the
+/// room back, rather than an offset into the packet, is what lets the next
+/// field start without asking where it starts.
+pub(crate) fn put_string<'a>(rest: &'a mut [u8], value: &[u8]) -> Option<&'a mut [u8]> {
+    let length = u16::try_from(value.len()).ok()?;
+    let (field, after) = rest.split_at_mut_checked(value.len().saturating_add(2))?;
+    let (header, body) = field.split_first_chunk_mut::<2>()?;
+
+    *header = length.to_be_bytes();
+    body.copy_from_slice(value);
+    Some(after)
+}
+
+/// A property section at the front of `rest`, its variable-byte length and then
+/// its bytes, and the room after it.
+pub(crate) fn put_section<'a>(
+    rest: &'a mut [u8],
+    section: &[u8],
+    length: u32,
+) -> Option<&'a mut [u8]> {
+    let encoded = encode_variable_length(rest, length);
+
+    if encoded == 0 {
+        return None;
+    }
+
+    let after = rest.get_mut(encoded..)?;
+
+    if section.is_empty() {
+        return Some(after);
+    }
+
+    let (body, after) = after.split_at_mut_checked(section.len())?;
+    body.copy_from_slice(section);
+    Some(after)
 }
 
 #[cfg(test)]

@@ -48,7 +48,7 @@ use crate::header::{
     MAX_REMAINING_LENGTH, REMAINING_LENGTH_INVALID, encode_variable_length, packet,
     variable_length_encoded_size,
 };
-use crate::property::encode_string;
+use crate::property::{put_section, put_string};
 use crate::publish::flag;
 use crate::state::QoS;
 
@@ -206,82 +206,46 @@ fn serialize_common(
     remaining_length: u32,
     with_payload: bool,
 ) -> Result<usize, OutgoingError> {
-    let mut at = 0usize;
+    let property_length =
+        u32::try_from(publish.properties.len()).map_err(|_| OutgoingError::BadParameter)?;
+    let room = destination.len();
+    let (first, rest) = destination
+        .split_first_mut()
+        .ok_or(OutgoingError::NoMemory)?;
+    *first = publish_flags(publish);
 
-    *destination.first_mut().ok_or(OutgoingError::NoMemory)? = publish_flags(publish);
-    at = at.saturating_add(1);
-
-    let rest = destination.get_mut(at..).ok_or(OutgoingError::NoMemory)?;
     let encoded = encode_variable_length(rest, remaining_length);
 
     if encoded == 0 {
         return Err(OutgoingError::NoMemory);
     }
 
-    at = at.saturating_add(encoded);
-
-    at = put_string(destination, at, publish.topic_name)?;
+    let rest = rest.get_mut(encoded..).ok_or(OutgoingError::NoMemory)?;
+    let mut rest = put_string(rest, publish.topic_name).ok_or(OutgoingError::NoMemory)?;
 
     if publish.qos != QoS::AtMostOnce {
-        let slot = destination
-            .get_mut(at..at.saturating_add(2))
+        let (id, after) = rest
+            .split_first_chunk_mut::<2>()
             .ok_or(OutgoingError::NoMemory)?;
-        slot.copy_from_slice(&packet_id.to_be_bytes());
-        at = at.saturating_add(2);
+        *id = packet_id.to_be_bytes();
+        rest = after;
     }
 
-    at = put_section(destination, at, publish.properties)?;
+    let mut rest =
+        put_section(rest, publish.properties, property_length).ok_or(OutgoingError::NoMemory)?;
 
     // The payload goes in only when asked. This is the whole reason there are
     // three entry points: the caller who is about to write the payload to a
     // socket from its own buffer does not want it copied here first.
     if with_payload && !publish.payload.is_empty() {
-        let end = at.saturating_add(publish.payload.len());
-        let slot = destination
-            .get_mut(at..end)
+        let (body, after) = rest
+            .split_at_mut_checked(publish.payload.len())
             .ok_or(OutgoingError::NoMemory)?;
-        slot.copy_from_slice(publish.payload);
-        at = end;
+        body.copy_from_slice(publish.payload);
+        rest = after;
     }
 
-    Ok(at)
-}
-
-/// A two-byte big-endian length, then the bytes.
-fn put_string(destination: &mut [u8], at: usize, value: &[u8]) -> Result<usize, OutgoingError> {
-    let length = u16::try_from(value.len()).map_err(|_| OutgoingError::BadParameter)?;
-    let rest = destination.get_mut(at..).ok_or(OutgoingError::NoMemory)?;
-    let written = encode_string(rest, Some(value), length);
-
-    if written == 0 {
-        return Err(OutgoingError::NoMemory);
-    }
-
-    Ok(at.saturating_add(written))
-}
-
-/// A property section: its variable-byte length, then its bytes.
-fn put_section(destination: &mut [u8], at: usize, section: &[u8]) -> Result<usize, OutgoingError> {
-    let length = u32::try_from(section.len()).map_err(|_| OutgoingError::BadParameter)?;
-    let rest = destination.get_mut(at..).ok_or(OutgoingError::NoMemory)?;
-    let encoded = encode_variable_length(rest, length);
-
-    if encoded == 0 {
-        return Err(OutgoingError::NoMemory);
-    }
-
-    let body_at = at.saturating_add(encoded);
-
-    if section.is_empty() {
-        return Ok(body_at);
-    }
-
-    let end = body_at.saturating_add(section.len());
-    let slot = destination
-        .get_mut(body_at..end)
-        .ok_or(OutgoingError::NoMemory)?;
-    slot.copy_from_slice(section);
-    Ok(end)
+    Ok(room.saturating_sub(rest.len()))
 }
 
 /// The checks the two strict serializers share.

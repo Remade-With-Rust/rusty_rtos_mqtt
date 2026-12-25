@@ -434,26 +434,14 @@ pub fn serialize_disconnect(
         return Err(DisconnectError::NoMemory);
     }
 
-    let mut at = written;
-    let rest = destination.get_mut(at..).ok_or(DisconnectError::NoMemory)?;
-    let encoded = crate::header::encode_variable_length(rest, property_length);
+    let room = destination.len();
+    let rest = destination
+        .get_mut(written..)
+        .ok_or(DisconnectError::NoMemory)?;
+    let rest = crate::property::put_section(rest, properties, property_length)
+        .ok_or(DisconnectError::NoMemory)?;
 
-    if encoded == 0 {
-        return Err(DisconnectError::NoMemory);
-    }
-
-    at = at.saturating_add(encoded);
-
-    if property_length != 0 {
-        let end = at.saturating_add(properties.len());
-        let slot = destination
-            .get_mut(at..end)
-            .ok_or(DisconnectError::NoMemory)?;
-        slot.copy_from_slice(properties);
-        at = end;
-    }
-
-    Ok(at)
+    Ok(room.saturating_sub(rest.len()))
 }
 
 #[cfg(test)]

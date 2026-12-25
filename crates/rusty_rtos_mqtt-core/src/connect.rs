@@ -34,8 +34,8 @@
 //! NUL is refused**, whatever its length. A NUL anywhere else is accepted. See
 //! [`connect_packet_size`].
 
-use crate::header::{MAX_REMAINING_LENGTH, encode_variable_length, variable_length_encoded_size};
-use crate::property::encode_string;
+use crate::header::{MAX_REMAINING_LENGTH, variable_length_encoded_size};
+use crate::property::{put_section, put_string};
 
 use crate::writer::{ConnectInfo, WillInfo, serialize_connect_fixed_header};
 
@@ -279,7 +279,7 @@ pub fn serialize_connect(
     }
 
     let will_info = connect.will.as_ref().map(|will| will.info);
-    let mut at = serialize_connect_fixed_header(
+    let at = serialize_connect_fixed_header(
         destination,
         &connect.info,
         will_info.as_ref(),
@@ -290,67 +290,42 @@ pub fn serialize_connect(
         return Err(ConnectError::NoMemory);
     }
 
-    at = put_section(destination, at, connect.properties)?;
-    at = put_string(destination, at, connect.client_identifier)?;
+    let room = destination.len();
+    let rest = destination.get_mut(at..).ok_or(ConnectError::NoMemory)?;
+    let rest = put_section(
+        rest,
+        connect.properties,
+        section_length(connect.properties)?,
+    )
+    .ok_or(ConnectError::NoMemory)?;
+    let mut rest = put_string(rest, connect.client_identifier).ok_or(ConnectError::NoMemory)?;
 
     if let Some(will) = connect.will.as_ref() {
         // The will's property section comes BEFORE its topic, which is the one
         // ordering in this packet that is easy to get backwards -- both are
         // length-prefixed, so a swap still parses and produces a will published
         // to the wrong topic.
-        at = put_section(destination, at, will.properties)?;
-        at = put_string(destination, at, will.topic_name)?;
-        at = put_string(destination, at, will.payload)?;
+        rest = put_section(rest, will.properties, section_length(will.properties)?)
+            .ok_or(ConnectError::NoMemory)?;
+        rest = put_string(rest, will.topic_name).ok_or(ConnectError::NoMemory)?;
+
+        // The one length nothing above has asked about.
+        if will.payload.len() > MAX_FIELD {
+            return Err(ConnectError::BadParameter);
+        }
+
+        rest = put_string(rest, will.payload).ok_or(ConnectError::NoMemory)?;
     }
 
     if let Some(username) = connect.info.username {
-        at = put_string(destination, at, username)?;
+        rest = put_string(rest, username).ok_or(ConnectError::NoMemory)?;
     }
 
     if let Some(password) = connect.info.password {
-        at = put_string(destination, at, password)?;
+        rest = put_string(rest, password).ok_or(ConnectError::NoMemory)?;
     }
 
-    Ok(at)
-}
-
-/// A property section: its variable-byte length, then its bytes.
-fn put_section(destination: &mut [u8], at: usize, section: &[u8]) -> Result<usize, ConnectError> {
-    let length = section_length(section)?;
-    let rest = destination.get_mut(at..).ok_or(ConnectError::NoMemory)?;
-    let encoded = encode_variable_length(rest, length);
-
-    if encoded == 0 {
-        return Err(ConnectError::NoMemory);
-    }
-
-    let body_at = at.saturating_add(encoded);
-
-    if section.is_empty() {
-        return Ok(body_at);
-    }
-
-    let end = body_at.saturating_add(section.len());
-    let slot = destination
-        .get_mut(body_at..end)
-        .ok_or(ConnectError::NoMemory)?;
-    slot.copy_from_slice(section);
-    Ok(end)
-}
-
-/// `encodeString`: a two-byte big-endian length, then the bytes.
-fn put_string(destination: &mut [u8], at: usize, value: &[u8]) -> Result<usize, ConnectError> {
-    let length = u16::try_from(value.len()).map_err(|_| ConnectError::BadParameter)?;
-    let rest = destination.get_mut(at..).ok_or(ConnectError::NoMemory)?;
-    let written = encode_string(rest, Some(value), length);
-
-    // `encode_string` answers 0 for "it did not fit", and a zero-length string
-    // still costs its two length bytes, so 0 always means no room.
-    if written == 0 {
-        return Err(ConnectError::NoMemory);
-    }
-
-    Ok(at.saturating_add(written))
+    Ok(room.saturating_sub(rest.len()))
 }
 
 /// The protocol name and version every CONNECT begins with, for callers that
