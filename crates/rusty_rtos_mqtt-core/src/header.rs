@@ -259,14 +259,17 @@ pub fn process_incoming_packet_type_and_length(
         // initialised to zero; testing it here after the assignment is the
         // same loop with one fewer dead store.
         if (byte & 0x80) == 0 {
+            // The non-minimal check: the bytes consumed must be the bytes this
+            // value needs. `0x80 0x00` decodes to zero in two bytes, and zero
+            // needs one. The C recomputes the size from the answer and
+            // compares; a longer spelling is exactly one whose last group, past
+            // the first, adds nothing, so the byte in hand already says so.
+            if byte == 0 && bytes_decoded > 1 {
+                return Err(HeaderError::BadResponse);
+            }
+
             break;
         }
-    }
-
-    // The non-minimal check: the bytes consumed must be the bytes this value
-    // needs. `0x80 0x00` decodes to zero in two bytes, and zero needs one.
-    if bytes_decoded != variable_length_encoded_size(remaining_length) as usize {
-        return Err(HeaderError::BadResponse);
     }
 
     Ok(PacketHeader {

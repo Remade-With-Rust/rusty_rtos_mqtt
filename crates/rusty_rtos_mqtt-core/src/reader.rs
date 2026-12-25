@@ -46,9 +46,7 @@
 //! That is not a difference this crate invented; it is transcribed, and it is
 //! written up in `docs/upstream/`.
 
-use crate::header::{
-    REMAINING_LENGTH_INVALID, incoming_packet_valid, variable_length_encoded_size,
-};
+use crate::header::{REMAINING_LENGTH_INVALID, incoming_packet_valid};
 
 /// What a transport gave back when asked for one byte.
 ///
@@ -276,6 +274,13 @@ fn read_remaining_length<T: Transport + ?Sized>(
         bytes_decoded = bytes_decoded.saturating_add(1);
 
         if (byte & 0x80) == 0 {
+            // The same non-minimal check the fixed header's decoder makes, on
+            // the same byte: two spellings of one length is how a length check
+            // one layer up gets bypassed.
+            if byte == 0 && bytes_decoded > 1 {
+                return Err(ReadError::BadResponse);
+            }
+
             break;
         }
     }
@@ -286,12 +291,6 @@ fn read_remaining_length<T: Transport + ?Sized>(
     // of the same arithmetic, after the property length decoder's and the
     // fixed header's. A poison removing it changes no answer.
     if remaining_length >= REMAINING_LENGTH_INVALID {
-        return Err(ReadError::BadResponse);
-    }
-
-    // The same non-minimal check the buffered decoders make: two spellings of
-    // one length is how a length check one layer up gets bypassed.
-    if bytes_decoded != variable_length_encoded_size(remaining_length) as usize {
         return Err(ReadError::BadResponse);
     }
 
