@@ -43,7 +43,7 @@ flashed" means no chip has run it.
 
 ## Status
 
-**Complete.** Twenty-four proven slices and 203 tests, and
+**Complete.** Twenty-four proven slices and 210 tests, and
 `python oracle/coverage.py --check` fails if the ledger names a function the
 pinned source does not have.
 
@@ -81,7 +81,7 @@ from the pinned checkout at `04845c6a`. Every C arm's trace is checked in, so CI
 needs no C toolchain.
 
 ```sh
-cargo test -p rusty_rtos_mqtt-core      # 203 tests
+cargo test -p rusty_rtos_mqtt-core      # 210 tests
 python oracle/coverage.py --check       # 218 / 218
 ```
 
@@ -111,14 +111,25 @@ reading the C to find out why.
 - An acknowledgement with properties and no reason code **is never sent**.
 - Several places MQTT 5.0 names a protocol error that coreMQTT does not
   enforce.
+- Only the **last entry of a subscription list** decides whether the list is
+  valid, so a malformed filter ahead of a good one is sent.
+- An UNSUBACK is read against the **SUBACK's reason codes**, so `0x11`, "No
+  subscription existed", is refused; and a refused packet is not consumed, so
+  the receive loop meets it again on every pass until the application
+  disconnects.
+
+**What a packet or a session does is the same here, on purpose**: the reason
+codes checked twice, the leaked PUBREL, the wildcard gap, the acknowledgement
+never sent, the errors not enforced, the last-entry rule and the UNSUBACK. The C
+is the oracle, and a remake that quietly differed could not be checked against
+it. They are for you to plan around until they change upstream.
 
 
 ## The gate
 
-This module takes no bytes from the network, so it looks safer than a parser. It
-is not: **the packet ids come from the broker**. Every PUBACK, PUBREC, PUBREL and
-PUBCOMP carries an id chosen by whoever is on the other end of the socket, and
-each one indexes a record array.
+Everything the receive side reads was chosen by whoever is on the other end of
+the socket: the bytes, the lengths that say where they end, and the packet ids,
+each of which indexes a record array.
 
 | test | what it does |
 |---|---|
@@ -131,6 +142,9 @@ each one indexes a record array.
 | arbitrary property lengths | 200,000 buffers of 0..7 bytes through the property length decoder |
 | encoding a string anywhere | 50,000 encodes with a claimed length independent of the source |
 | **writing past the reported length** | all five writers at seven remaining lengths, into a filled buffer, asserting no byte beyond the returned count was touched — the claim a trace of the output cannot make |
+| nearly right packets | 200,000 bodies laid out as a broker lays them out, then sometimes damaged, through the acknowledgement, CONNACK, PUBLISH and DISCONNECT deserialisers |
+| **a stream cut anywhere** | 10,000 streams of up to eight packets, delivered whole and in random pieces of up to 1, 3, 16 and 1,024 bytes: the events, the replies, the records and the verdict must be the same |
+| arbitrary streams | 20,000 damaged streams through the receive loop, into network buffers of 0..39 bytes |
 
 A duplicate packet id in the records would make two messages share one
 handshake, which is why that invariant is checked after every operation rather

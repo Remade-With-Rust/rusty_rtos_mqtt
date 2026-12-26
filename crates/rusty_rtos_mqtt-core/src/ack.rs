@@ -163,20 +163,7 @@ pub fn deserialize_ack<'a>(
 
     match packet.packet_type {
         packet::PUBACK | packet::PUBREC | PUBREL | packet::PUBCOMP => {
-            let ack = deserialize_pub_acks(packet, limits.request_problem_info)?;
-
-            // The C validates the reason code only when the packet carried one,
-            // and only AFTER the body parsed -- so a malformed property section
-            // is reported instead of an unknown reason code even though the
-            // reason code byte came first. The order is observable, so it is
-            // transcribed rather than tidied.
-            if packet.remaining_length > 2 {
-                if let Some(&code) = ack.reason_codes.first() {
-                    validate_ack_reason_code(code)?;
-                }
-            }
-
-            Ok(ack)
+            deserialize_pub_acks(packet, limits.request_problem_info)
         }
 
         packet::SUBACK | packet::UNSUBACK => deserialize_sub_unsub_ack(packet),
@@ -213,26 +200,62 @@ fn deserialize_pub_acks<'a>(
 
     let packet_id = read_packet_id(packet.remaining_data)?;
 
-    // The reason code, if the packet is long enough to carry one. The C takes a
-    // pointer here and only reads through it later; this takes the byte now,
-    // which is where the claimed length meets what actually arrived.
-    let reason_codes = if packet.remaining_length > 2 {
-        packet
-            .remaining_data
-            .get(2..3)
-            .ok_or(AckError::BadResponse)?
-    } else {
-        &[]
-    };
-
-    if packet.remaining_length <= 3 {
+    if packet.remaining_length == 2 {
         return Ok(AckInfo {
             packet_id: Some(packet_id),
-            reason_codes,
+            reason_codes: &[],
             properties: &[],
         });
     }
 
+    pub_ack_with_reason(packet, packet_id, request_problem_info)
+}
+
+/// The rest of [`deserialize_pub_acks`]: a reason code, and perhaps properties.
+///
+/// Out of line, with [`deserialize_sub_unsub_ack`], because these two need nine
+/// saved registers between them and the acknowledgement that arrives for every
+/// message sent is two bytes and needs none.
+#[inline(never)]
+fn pub_ack_with_reason<'a>(
+    packet: &PacketInfo<'a>,
+    packet_id: u16,
+    request_problem_info: bool,
+) -> Result<AckInfo<'a>, AckError> {
+    // The C takes a pointer here and only reads through it later; this takes
+    // the byte now, which is where the claimed length meets what actually
+    // arrived.
+    let reason_codes = packet
+        .remaining_data
+        .get(2..3)
+        .ok_or(AckError::BadResponse)?;
+
+    let properties = if packet.remaining_length == 3 {
+        &[]
+    } else {
+        pub_ack_properties(packet, request_problem_info)?
+    };
+
+    // The C validates the reason code only AFTER the body parsed -- so a
+    // malformed property section is reported instead of an unknown reason code
+    // even though the reason code byte came first. The order is observable, so
+    // it is transcribed rather than tidied.
+    if let Some(&code) = reason_codes.first() {
+        validate_ack_reason_code(code)?;
+    }
+
+    Ok(AckInfo {
+        packet_id: Some(packet_id),
+        reason_codes,
+        properties,
+    })
+}
+
+/// The property section of a publish acknowledgement long enough to have one.
+fn pub_ack_properties<'a>(
+    packet: &PacketInfo<'a>,
+    request_problem_info: bool,
+) -> Result<&'a [u8], AckError> {
     if !request_problem_info {
         // A reason string or a user property, in an ack, from a client that
         // asked for neither. The C calls this a protocol error and refuses the
@@ -243,13 +266,8 @@ fn deserialize_pub_acks<'a>(
     // Three bytes are spent: the packet id and the reason code.
     let body_length = packet.remaining_length.saturating_sub(3);
     let body = bounded(packet.remaining_data, 3, body_length)?;
-    let properties = decode_pub_ack_properties(body)?;
 
-    Ok(AckInfo {
-        packet_id: Some(packet_id),
-        reason_codes,
-        properties,
-    })
+    decode_pub_ack_properties(body)
 }
 
 /// `decodePubAckProperties`: the property section is the REST of the packet.
@@ -270,12 +288,15 @@ fn decode_pub_ack_properties(body: &[u8]) -> Result<&[u8], AckError> {
     }
 
     let properties = bounded(body, encoded as usize, property_length)?;
-    walk_ack_properties(properties, property_length)?;
+    if property_length > 0 {
+        walk_ack_properties(properties, property_length)?;
+    }
     Ok(properties)
 }
 
 /// `deserializeSubUnsubAck`: a packet id, a property section, then the reason
 /// codes.
+#[inline(never)]
 fn deserialize_sub_unsub_ack<'a>(packet: &PacketInfo<'a>) -> Result<AckInfo<'a>, AckError> {
     if packet.remaining_length < 4 {
         return Err(AckError::BadResponse);
@@ -338,7 +359,9 @@ fn deserialize_sub_unsub_ack_properties(after_id: &[u8]) -> Result<(&[u8], usize
     }
 
     let properties = bounded(after_id, encoded as usize, property_length)?;
-    walk_ack_properties(properties, property_length)?;
+    if property_length > 0 {
+        walk_ack_properties(properties, property_length)?;
+    }
 
     Ok((
         properties,
@@ -387,7 +410,7 @@ fn walk_ack_properties(properties: &[u8], property_length: u32) -> Result<(), Ac
 /// So a stock client refuses a specification-conformant UNSUBACK from a broker
 /// reporting an unsubscribe for a filter that was not subscribed. The behaviour
 /// is transcribed exactly, because this is the oracle; it is written up in
-/// `docs/upstream/` for the owner to file.
+/// `kairos-upstream/drafts/` for the owner to file.
 fn read_suback_status(reason_codes: &[u8]) -> Result<(), AckError> {
     for &code in reason_codes {
         match code {

@@ -319,33 +319,35 @@ fn add_record(
     qos: QoS,
     state: PublishState,
 ) -> Result<(), StateError> {
-    let count = records.len();
-
     // Compaction is needed only when the last slot is taken, because that is
     // the only way an append can have nowhere to go.
     if records.last().is_some_and(|r| !r.is_empty()) {
         compact(records);
     }
 
-    let mut available = count;
-    let mut valid_entry_found = false;
+    // The C asks both questions of every record in one backwards walk. They
+    // are separate here because only the first is about every record: an empty
+    // slot holds packet id zero, which no caller can be adding, so the
+    // duplicate check needs no emptiness test.
+    //
+    // The free slot comes first: it is one past the last occupied record, so
+    // that walk stops at the first one it meets, and the duplicate check then
+    // has only the records below it to ask.
+    let mut available = records.len();
 
-    for index in (0..count).rev() {
-        let Some(record) = records.get(index) else {
-            continue;
-        };
-
-        if record.is_empty() {
-            if !valid_entry_found {
-                available = index;
-            }
-        } else {
-            valid_entry_found = true;
-
-            if record.packet_id == packet_id {
-                return Err(StateError::StateCollision);
-            }
+    while let Some(before) = available.checked_sub(1) {
+        if records.get(before).is_some_and(|r| !r.is_empty()) {
+            break;
         }
+
+        available = before;
+    }
+
+    if records
+        .get(..available)
+        .is_some_and(|held| held.iter().any(|r| r.packet_id == packet_id))
+    {
+        return Err(StateError::StateCollision);
     }
 
     let Some(slot) = records.get_mut(available) else {

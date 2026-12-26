@@ -116,7 +116,7 @@ impl From<AckError> for DisconnectError {
 /// a server may send. It is in neither arm of the C's switch, so a client that
 /// receives it answers `MQTTBadResponse` — treating a conformant disconnection
 /// as a malformed packet. Transcribed exactly, because the C is the oracle, and
-/// written up in `docs/upstream/` for filing.
+/// written up in `kairos-upstream/drafts/` for filing.
 #[must_use]
 pub fn reason_code_allowed(reason_code: u8, incoming: bool) -> bool {
     match reason_code {
@@ -209,7 +209,9 @@ pub fn deserialize_disconnect<'a>(
     }
 
     let properties = bounded(after_reason, encoded as usize, property_length)?;
-    walk_incoming_properties(properties, property_length)?;
+    if property_length > 0 {
+        walk_incoming_properties(properties, property_length)?;
+    }
 
     Ok(Disconnect {
         reason_code: Some(reason_code),
@@ -432,26 +434,14 @@ pub fn serialize_disconnect(
         return Err(DisconnectError::NoMemory);
     }
 
-    let mut at = written;
-    let rest = destination.get_mut(at..).ok_or(DisconnectError::NoMemory)?;
-    let encoded = crate::header::encode_variable_length(rest, property_length);
+    let room = destination.len();
+    let rest = destination
+        .get_mut(written..)
+        .ok_or(DisconnectError::NoMemory)?;
+    let rest = crate::property::put_section(rest, properties, property_length)
+        .ok_or(DisconnectError::NoMemory)?;
 
-    if encoded == 0 {
-        return Err(DisconnectError::NoMemory);
-    }
-
-    at = at.saturating_add(encoded);
-
-    if property_length != 0 {
-        let end = at.saturating_add(properties.len());
-        let slot = destination
-            .get_mut(at..end)
-            .ok_or(DisconnectError::NoMemory)?;
-        slot.copy_from_slice(properties);
-        at = end;
-    }
-
-    Ok(at)
+    Ok(room.saturating_sub(rest.len()))
 }
 
 #[cfg(test)]
@@ -513,7 +503,7 @@ mod tests {
         assert!(
             !reason_code_allowed(0x9F, true),
             "0x9F, 'connection rate exceeded', is now accepted from a server -- \
-             the upstream defect may be fixed, and the draft in docs/upstream/ \
+             the upstream defect may be fixed, and the draft in kairos-upstream/drafts/ \
              needs revisiting"
         );
     }

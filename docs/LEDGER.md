@@ -5,6 +5,189 @@ without a method is not a number. Counters before clocks; an external oracle
 before a self-metric; the method line names the machine, the pinning, the arm
 order and the null-arm floor for anything timed.
 
+## Instruction count, follow-up (2026-12-25) — two wins that hid a cost, repaired
+
+Method: as in the entry below — `bench/rv32-ir/run.sh`, rv32imac, `-O2`, no LTO,
+retired instructions from `minstret` under QEMU `-icount shift=0`, exact — with
+ten new rows (`3c56975`), 42 in all, every anchor the baseline's.
+
+An independent review reproduced all sixteen wins below and found that two were
+quoted on corpora that hid what they cost. `c336117` took out the exact-match
+pass, and the grids hold one exact pair in twenty: a filter equal to its topic
+got dearer from about 6 bytes up. `6e4888a` walked a response topic a byte at a
+time, and the longest one in the bench was 22 bytes: past about 28 it lost to
+the two searches it replaced. The ten rows show both, and both are repaired
+rather than reverted.
+
+| commit | what | row | before | after | |
+|---|---|---|---:|---:|---:|
+| `7ebd1cf` | the start a topic and a filter share goes four characters a pass | `topic_hit_40` | 44,298 | 24,298 | -45.1 % |
+| `2fd16e3` | the wildcard walk goes eight bytes a pass | `response_64` | 79,081 | 56,881 | -28.1 % |
+
+The last column is the only one that ships. "Old form" puts the code from before
+`c336117` or `6e4888a` back on top of everything else on the branch; "as landed"
+is `9c178f6`.
+
+| row | baseline `3b8d22b` | old form | as landed | now |
+|---|---:|---:|---:|---:|
+| `topic_common` | 353,516 | 323,716 | 302,416 | 241,416 |
+| `topic_odd` | 574,866 | 492,966 | 416,216 | 389,466 |
+| `topic_hit_6` | 10,198 | 9,998 | 10,298 | 9,498 |
+| `topic_hit_22` | 21,398 | 21,198 | 26,298 | 17,498 |
+| `topic_hit_40` | 33,998 | 33,798 | 44,298 | 24,298 |
+| `topic_hit_200` | 145,998 | 145,798 | 204,298 | 104,298 |
+| `topic_near_6` | 18,099 | 16,799 | 10,499 | 9,699 |
+| `topic_near_40` | 75,900 | 74,600 | 44,500 | 29,300 |
+| `build_common` | 336,626 | 315,626 | 301,526 | 283,526 |
+| `build_odd` | 247,888 | 217,688 | 196,688 | 196,688 |
+| `response_8` | 28,945 | 25,345 | 21,645 | 19,745 |
+| `response_32` | 47,389 | 43,789 | 48,489 | 37,889 |
+| `response_64` | 66,781 | 63,181 | 79,081 | 56,881 |
+| `response_200` | 149,197 | 145,597 | 209,097 | 137,597 |
+
+`topic_hit_n` is a topic of n bytes against itself, `topic_near_n` against the
+same but for its last character, 100 calls each. The other 28 rows are the entry
+below's to the instruction.
+
+**What the new forms cost**, from sweeps by length that are not rows. A match of
+one, two or three characters pays 7 instructions more than as landed (three
+characters: 80, where the exact-match pass made it 79). Two strings of exactly
+four characters that differ in the fourth pay 28, because the pass is walked
+again. A response topic of one to three bytes pays 10 more than as landed, and
+is still ahead of the two searches. In flash the two take 420 bytes more in this
+build: `matches` 314 to 538, `response_topic` 46 to 242.
+
+**Refuted**, against the form as landed.
+
+| idea | result |
+|---|---|
+| the shared start tried whatever the first characters are | `topic_odd` +58,600 |
+| tried when the first characters agree, with no early `false` when they do not | `topic_odd` +25,450 |
+| tried from eight characters up | `topic_odd` +28,550, `topic_hit_6` +500 |
+| out of line, from six characters up | `topic_odd` +31,000, `topic_hit_6` +200 |
+| tried again after every wildcard | `topic_odd` +176,800, `topic_common` +45,000 |
+| two characters a pass | `topic_near_6` +1,100, `topic_hit_200` -49,900 only |
+| one pass of two after the fours | `topic_odd` +18,950, `topic_near_6` +1,400 |
+| response topic by length: a byte a pass under 28 bytes, two searches above | `build_common` +7,500, `build_odd` +11,000 |
+| the wildcard walk four a pass only | every row lower, but at 200 bytes 700 ahead of the two searches and falling back |
+| eight a pass only | `build_odd` +4,000 |
+| four a pass, out of line | `build_odd` +9,500, `response_8` +1,100 |
+| `split_first_chunk` and an iterator for the patterns | `response_200` 159,897: the eight stay a loop |
+
+**A behaviour change that `6b64d5c` did not state.** It moves only the bytes the
+transport said it received, where the C and the code before it move everything
+to the end of the network buffer. With a transport that keeps its contract the
+two cannot be told apart. With one that reports more bytes than it wrote, the
+client parses bytes nobody delivered, as it always did, and they are now
+*different* leftovers: the ones that already stood there, not ones slid down from
+further up. The review ran 100,000 random sessions over such a transport and 210
+ended with another status or another index than before; none panicked in either
+version. The C's behaviour in that case is no longer reproduced, byte for byte.
+
+The gate: 210 tests, two of them new and each poisoned until it failed; every C
+trace unchanged; clippy and fmt clean; both crates check without `std` for
+`thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf`.
+
+## Instruction count (2026-12-24) — sixteen wins in seven veins
+
+Method: `bench/rv32-ir/run.sh`, 32 rows; rv32imac, `-O2`, one codegen unit, no
+LTO, overflow checks off; retired instructions from `minstret` under QEMU
+`-icount shift=0`. The count is exact: two runs are byte-identical, so one run
+is the verdict. Every row carries an anchor over every field of every answer,
+and all 32 anchors are the baseline's (`3b8d22b`). These are instructions, not
+time: they say nothing about flash wait states, caches or branches, and no chip
+has run them.
+
+| vein | commit | what | row | before | after | |
+|---|---|---|---|---:|---:|---:|
+| publish records | `249c54a` | the append asks its two questions separately | `state_deep` | 683,093 | 600,733 | -12.1 % |
+| | `a42124f` | it finds its slot first, then asks only the records below | `state_common` | 708,429 | 583,629 | -17.6 % |
+| receive loop | `6b64d5c` | the slide moves the bytes received, not the whole buffer (a behaviour change for a transport that over-reports, stated above) | `client_burst` | 872,415 | 470,295 | -46.1 % |
+| | `6074128` | the fixed header is decoded once a packet | `client_receive` | 158,614 | 128,249 | -19.1 % |
+| lengths, read | `599a08e` | a one-byte length is its own answer | `ack_in_common` | 360,062 | 321,062 | -10.8 % |
+| | `e9d9430` | a longer spelling shows in its last byte | `header_common` | 111,555 | 105,550 | -5.4 % |
+| deserialisers | `dfd2be0` | the payload is the tail of the slice in hand | `publish_in_common` | 364,553 | 337,553 | -7.4 % |
+| | `96e25e5` | the two-byte acknowledgement saves no registers | `ack_in_common` | 321,062 | 305,462 | -4.9 % |
+| | `c2a91b6` | an empty property section is not walked | `ack_in_common` | 305,462 | 293,162 | -4.0 % |
+| topic matching | `d41221c` | the end of the name is asked once a character | `topic_odd` | 574,866 | 526,466 | -8.4 % |
+| | `42402c1` | the end of the filter is one slice pattern | `topic_odd` | 526,466 | 492,966 | -6.4 % |
+| | `c336117` | no exact-match pass before the walk (dearer for an exact match from 6 bytes up; repaired above) | `topic_odd` | 492,966 | 416,216 | -15.6 % |
+| packet writers | `40c61d0` | a length below 128 is one store | `encode_common` | 147,039 | 109,541 | -25.5 % |
+| | `2d66ea1` | a field hands back the room after it | `control_out` | 257,934 | 250,334 | -2.9 % |
+| property builders | `6e4888a` | one walk looks for both wildcards (dearer for a topic over 28 bytes; repaired above) | `build_odd` | 243,388 | 222,388 | -8.6 % |
+| | `8ca1217` | the checks hand back the bytes they allowed | `build_odd` | 222,388 | 196,688 | -11.6 % |
+
+Baseline to `9c178f6`, every row the bench then had:
+
+| row | before | after | |
+|---|---:|---:|---:|
+| `topic_common` | 353,516 | 302,416 | -14.5 % |
+| `topic_odd` | 574,866 | 416,216 | -27.6 % |
+| `header_common` | 111,555 | 105,550 | -5.4 % |
+| `header_odd` | 142,555 | 135,050 | -5.3 % |
+| `varint_common` | 270,359 | 234,059 | -13.4 % |
+| `varint_odd` | 411,359 | 398,759 | -3.1 % |
+| `cursor_common` | 186,060 | 186,060 | 0 |
+| `cursor_odd` | 283,260 | 278,160 | -1.8 % |
+| `validate_common` | 236,654 | 237,054 | +0.2 % |
+| `validate_odd` | 148,754 | 149,154 | +0.3 % |
+| `publish_in_common` | 392,153 | 331,553 | -15.5 % |
+| `publish_in_odd` | 463,253 | 414,653 | -10.5 % |
+| `ack_in_common` | 360,062 | 293,162 | -18.6 % |
+| `ack_in_odd` | 459,862 | 391,262 | -14.9 % |
+| `connack_in` | 268,067 | 240,017 | -10.5 % |
+| `state_common` | 713,529 | 583,629 | -18.2 % |
+| `state_deep` | 683,093 | 463,013 | -32.2 % |
+| `state_full` | 610,573 | 427,173 | -30.0 % |
+| `encode_common` | 147,039 | 109,541 | -25.5 % |
+| `encode_odd` | 171,539 | 141,541 | -17.5 % |
+| `publish_out_common` | 468,296 | 420,296 | -10.2 % |
+| `publish_out_odd` | 410,196 | 377,796 | -7.9 % |
+| `control_out` | 271,734 | 250,334 | -7.9 % |
+| `control_out_odd` | 422,558 | 388,358 | -8.1 % |
+| `build_common` | 336,626 | 301,526 | -10.4 % |
+| `build_odd` | 247,888 | 196,688 | -20.7 % |
+| `client_publish` | 460,664 | 233,264 | -49.4 % |
+| `client_publish_short` | 421,364 | 269,764 | -36.0 % |
+| `client_receive` | 161,120 | 124,605 | -22.7 % |
+| `client_burst` | 876,095 | 383,295 | -56.2 % |
+| `client_subscribe` | 363,015 | 359,615 | -0.9 % |
+| `client_connect` | 113,785 | 110,388 | -3.0 % |
+
+Two of these rows are up, both from `599a08e`: a section holding a property length of two
+bytes or more pays 4 instructions for asking about the one-byte case first.
+**The property cursor is not a vein.** `cursor_common` has not moved by one
+instruction and `cursor_odd` moved only with the length decoder.
+
+`client_publish` halves mostly because of one line: the C slides the whole
+network buffer after every packet, and a 1 KiB buffer holding a four-byte PUBACK
+paid for 1,022 bytes that no transport had written.
+
+**Refuted, each measured and reverted.** Instructions against the commit before.
+
+| idea | result |
+|---|---|
+| `find_in_record` hands back the record, to save a second lookup | `state_common` +14,400: LLVM had folded the lookup already |
+| the acknowledgement transitions as a table of bitmasks | `state_common` +35,100: a dense `match` beats an address and a load |
+| the compaction outlined as a cold arm | `state_common` +36,000, `state_full` -40 |
+| the last-byte test for a long spelling in the property length decoder too | `varint_odd` +6,001, `cursor_odd` +1,500, best row -600 |
+| saturating to wrapping in both length decoders | byte-identical: the multiplier guard is enough |
+| the property walker forced out of line | byte-identical: it already was |
+| the PUBLISH property reader inlined into its one caller | `publish_in_common` -2,400, `publish_in_odd` +1,800, `client_receive` +1,336 |
+| the run of equal characters found first, then the step | `topic_common` -15,000 and -21,700, `topic_odd` +24,950 and +46,450: a run has to be set up and most end at once |
+| the builders' strings through the shared writer, checks left doubled | byte-identical |
+
+**Hostile input** (`tests/hostile_broker.rs`). 200,000 nearly right bodies
+through the four deserialisers, 10,000 streams through the receive loop cut
+five ways each, 20,000 damaged streams into buffers of 0..39 bytes. No defect
+found. Poisoned twice — the slide one byte short, a packet handled one byte
+early — and the stream test failed both times. In `no_panic.rs`, 1,472 buffer sizes
+and transport claims hold the clamp in `consume`; without it that test fails.
+
+The gate at the end: 208 tests, every C trace unchanged, clippy and fmt clean,
+and both crates check without `std` for `thumbv7em-none-eabihf` and
+`riscv32imac-unknown-none-elf`.
+
 ## Conformance (2026-09-17) — the publish state machine
 
 | quantity | value | method |

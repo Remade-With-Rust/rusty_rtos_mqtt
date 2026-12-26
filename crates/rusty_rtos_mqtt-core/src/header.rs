@@ -127,36 +127,45 @@ pub const fn variable_length_encoded_size(length: u32) -> u32 {
 /// answers instead.
 #[must_use]
 pub fn encode_variable_length(destination: &mut [u8], length: u32) -> usize {
-    let needed = variable_length_encoded_size(length) as usize;
-
-    if destination.len() < needed {
-        return 0;
-    }
-
-    let mut remaining = length;
-    let mut written = 0usize;
-
-    loop {
-        let mut byte = (remaining % 128) as u8;
-        remaining /= 128;
-
-        // The top bit says "another byte follows".
-        if remaining > 0 {
-            byte |= 0x80;
-        }
-
-        let Some(slot) = destination.get_mut(written) else {
-            return written;
+    // One byte below 128, which is every property section, every
+    // acknowledgement and most packets a device sends.
+    if length < 128 {
+        return match destination.first_mut() {
+            Some(slot) => {
+                *slot = length as u8;
+                1
+            }
+            None => 0,
         };
-        *slot = byte;
-        written = written.saturating_add(1);
-
-        if remaining == 0 {
-            break;
-        }
     }
 
-    written
+    let needed = variable_length_encoded_size(length) as usize;
+    let Some(slots) = destination.get_mut(..needed) else {
+        return 0;
+    };
+    let mut remaining = length;
+
+    for slot in slots.iter_mut() {
+        // The top bit says "another byte follows".
+        *slot = (remaining as u8) | 0x80;
+        remaining >>= 7;
+    }
+
+    if remaining == 0 {
+        if let Some(last) = slots.last_mut() {
+            *last &= 0x7F;
+        }
+        return needed;
+    }
+
+    // Past what MQTT can carry, where the C's loop runs on for a fifth byte.
+    match destination.get_mut(needed) {
+        Some(slot) => {
+            *slot = remaining as u8;
+            needed.saturating_add(1)
+        }
+        None => needed,
+    }
 }
 
 /// `incomingPacketValid`: is this a packet type a broker may send us?
@@ -259,14 +268,17 @@ pub fn process_incoming_packet_type_and_length(
         // initialised to zero; testing it here after the assignment is the
         // same loop with one fewer dead store.
         if (byte & 0x80) == 0 {
+            // The non-minimal check: the bytes consumed must be the bytes this
+            // value needs. `0x80 0x00` decodes to zero in two bytes, and zero
+            // needs one. The C recomputes the size from the answer and
+            // compares; a longer spelling is exactly one whose last group, past
+            // the first, adds nothing, so the byte in hand already says so.
+            if byte == 0 && bytes_decoded > 1 {
+                return Err(HeaderError::BadResponse);
+            }
+
             break;
         }
-    }
-
-    // The non-minimal check: the bytes consumed must be the bytes this value
-    // needs. `0x80 0x00` decodes to zero in two bytes, and zero needs one.
-    if bytes_decoded != variable_length_encoded_size(remaining_length) as usize {
-        return Err(HeaderError::BadResponse);
     }
 
     Ok(PacketHeader {

@@ -402,7 +402,9 @@ pub fn deserialize_connack<'a>(
         properties,
     };
 
-    walk_connack_properties(&mut connack, property_length, client)?;
+    if property_length > 0 {
+        walk_connack_properties(&mut connack, property_length, client)?;
+    }
 
     Ok(connack)
 }

@@ -1,8 +1,14 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
-//! `rusty_rtos_mqtt` — the first slice of coreMQTT, remade in Rust.
+//! `rusty_rtos_mqtt` — coreMQTT, remade in Rust: an MQTT 5 client.
 //!
-//! **What is here.** Thirteen slices, each diffed against the C.
+//! **What is here.** All 218 functions of coreMQTT v5.0.2, in twenty-four
+//! slices, each diffed against the C.
+//!
+//! A session starts at [`client::MqttContext`]: it connects, publishes,
+//! subscribes, runs the receive loop, answers acknowledgements and keeps the
+//! connection alive, over a [`Transport`] and a [`client::Clock`] you supply.
+//! The rest is what it is made of, usable on its own.
 //!
 //! `core_mqtt_state.c` — the QoS 1 and QoS 2 delivery state machine, in both
 //! directions, across 24 scenarios. The differential compares both record
@@ -73,11 +79,16 @@
 //! rather than a buffer. Compared CALL FOR CALL, because two of its orderings
 //! are invisible in the status and plain in the log.
 //!
-//! **What is not:** the property validators and the context helpers (~1,797
-//! lines, plus 2,056 of MQTT 5 property builders) and the connection state
-//! machine (`core_mqtt.c`, 5,618 lines). 38.4 % of coreMQTT is remade. This
-//! crate can build and read every MQTT packet; it cannot yet run a
-//! connection.
+//! The **property sections** — the validators for what a client sends, the
+//! builders that assemble one, and the cursor that walks one a broker sent.
+//!
+//! The **connection** — the CONNECT and CONNACK exchange, what a resumed and a
+//! clean session each do with the records, the send plumbing under every
+//! packet, and the receive loop, compared with the C by the calls each makes to
+//! the transport, the clock, the store and the application.
+//!
+//! **What is reproduced on purpose.** The C is the oracle, so where it departs
+//! from MQTT 5.0 this does too. The repository's README lists those places.
 //!
 //! Zero allocation, `no_std`, `forbid(unsafe)`.
 //!

@@ -924,7 +924,7 @@ the same thing coming in:
    brace apart — dedupes correctly.
 
 Transcribed as they stand, pinned from both directions, and written up in
-`docs/upstream/`.
+`kairos-upstream/drafts/`.
 
 ### A sweep says what a table ACCEPTS; only reading the C says what it REMEMBERS
 
@@ -1010,7 +1010,7 @@ here it found three things:
 3. **`MQTT_ValidatePublishParams` compares QoS against zero, not against the
    maximum**, so a broker that announced Maximum QoS 1 is sent QoS 2.
 
-All three are drafted in `docs/upstream/`.
+All three are drafted in `kairos-upstream/drafts/`.
 
 ### What a slice does when a refusal cannot cross the language boundary
 
@@ -1069,7 +1069,7 @@ writes nothing. The differential's rule becomes: **every line matches, except
 that every line the C marked `OVERFLOW` must be one where we refused, and there
 may be no other difference** — an exception that is itself bounded by a test.
 
-Drafted in `docs/upstream/`.
+Drafted in `kairos-upstream/drafts/`.
 
 ### Two poisons that could not fire, and the property they proved
 
@@ -1205,7 +1205,7 @@ a//   against  a/+/+   does NOT match
 A client subscribed to `+/+` silently never receives messages published to `a/`.
 No error is raised anywhere. A grid is to a string algorithm what a printed
 accepted set is to a table — this was a **pattern**, not a case anyone had to
-think to write. Drafted in `docs/upstream/`, along with the missing
+think to write. Drafted in `kairos-upstream/drafts/`, along with the missing
 `MQTTEndOfProperties` entry in `MQTT_Status_strerror`.
 
 ### One thing the sweep caught in our own arm

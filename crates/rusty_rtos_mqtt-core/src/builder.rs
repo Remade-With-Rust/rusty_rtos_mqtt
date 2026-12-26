@@ -57,7 +57,7 @@ use crate::header::{
     MAX_REMAINING_LENGTH, REMAINING_LENGTH_INVALID, encode_variable_length,
     variable_length_encoded_size,
 };
-use crate::property::encode_string;
+use crate::property::put_string;
 use crate::validate::id;
 
 /// Why a property builder could not be created.
@@ -304,6 +304,31 @@ pub const fn allowed_properties(packet_type: u8) -> u32 {
     }
 }
 
+/// The next `needed` bytes of a builder's buffer, with its cursor moved past
+/// them. Every write goes through a slice this handed out, so the cursor never
+/// passes the buffer.
+fn take<'b>(
+    buffer: &'b mut [u8],
+    at: &mut usize,
+    needed: usize,
+) -> Result<&'b mut [u8], BuilderError> {
+    let slot = buffer
+        .get_mut(*at..)
+        .and_then(|room| room.get_mut(..needed))
+        .ok_or(BuilderError::NoMemory)?;
+
+    // The C's second bound, on the largest a property section may be. It is a
+    // different limit from the buffer's and it is checked separately.
+    let end = at.wrapping_add(needed);
+
+    if end > REMAINING_LENGTH_INVALID as usize {
+        return Err(BuilderError::TooLong);
+    }
+
+    *at = end;
+    Ok(slot)
+}
+
 impl<'a> PropertyBuilder<'a> {
     /// The checks every adder makes before it writes anything.
     ///
@@ -317,12 +342,17 @@ impl<'a> PropertyBuilder<'a> {
     /// through it. See the module note; this arm counts the identifier, which
     /// is why three lines of `oracle/propbuild.trace` are marked `OVERFLOW` and
     /// do not match.
-    fn room_for(
-        &self,
+    ///
+    /// What comes back is the property itself, `needed` bytes at the cursor,
+    /// and the cursor and the field are already moved past it: nothing after
+    /// this can refuse.
+    #[inline(always)]
+    fn claim(
+        &mut self,
         needed: usize,
         field: u32,
         packet_type: Option<u8>,
-    ) -> Result<(), BuilderError> {
+    ) -> Result<&mut [u8], BuilderError> {
         if self.fields & (1u32 << field) != 0 {
             return Err(BuilderError::AlreadySet);
         }
@@ -333,40 +363,27 @@ impl<'a> PropertyBuilder<'a> {
             }
         }
 
-        // `capacity - at` cannot underflow: `at` only ever advances by an
-        // amount this check has already allowed.
-        if self.capacity().saturating_sub(self.at) < needed {
-            return Err(BuilderError::NoMemory);
-        }
+        let slot = take(self.buffer, &mut self.at, needed)?;
 
-        // The C's second bound, on the largest a property section may be. It
-        // is a different limit from the buffer's and it is checked separately.
-        let Ok(end) = u32::try_from(self.at.saturating_add(needed)) else {
-            return Err(BuilderError::TooLong);
-        };
-
-        if end > REMAINING_LENGTH_INVALID {
-            return Err(BuilderError::TooLong);
-        }
-
-        Ok(())
+        self.fields |= 1u32 << field;
+        Ok(slot)
     }
 
-    /// Write `bytes` at the cursor and mark `field` as set.
-    fn put(&mut self, id: u8, bytes: &[u8], field: u32) -> Result<(), BuilderError> {
-        let end = self.at.saturating_add(1).saturating_add(bytes.len());
-        let Some(slot) = self.buffer.get_mut(self.at..end) else {
-            return Err(BuilderError::NoMemory);
-        };
-        let Some((head, body)) = slot.split_first_mut() else {
-            return Err(BuilderError::NoMemory);
-        };
+    /// A property whose value has a fixed width.
+    fn put<const N: usize>(
+        &mut self,
+        id: u8,
+        value: [u8; N],
+        field: u32,
+        packet_type: Option<u8>,
+    ) -> Result<(), BuilderError> {
+        let slot = self.claim(N.saturating_add(1), field, packet_type)?;
 
-        *head = id;
-        body.copy_from_slice(bytes);
+        if let Some((head, body)) = slot.split_first_mut() {
+            *head = id;
+            body.copy_from_slice(&value);
+        }
 
-        self.at = end;
-        self.fields |= 1u32 << field;
         Ok(())
     }
 
@@ -378,8 +395,7 @@ impl<'a> PropertyBuilder<'a> {
         field: u32,
         packet_type: Option<u8>,
     ) -> Result<(), BuilderError> {
-        self.room_for(2, field, packet_type)?;
-        self.put(id, &[u8::from(value)], field)
+        self.put(id, [u8::from(value)], field, packet_type)
     }
 
     /// `addPropUint16`.
@@ -390,8 +406,7 @@ impl<'a> PropertyBuilder<'a> {
         field: u32,
         packet_type: Option<u8>,
     ) -> Result<(), BuilderError> {
-        self.room_for(3, field, packet_type)?;
-        self.put(id, &value.to_be_bytes(), field)
+        self.put(id, value.to_be_bytes(), field, packet_type)
     }
 
     /// `addPropUint32`.
@@ -402,8 +417,7 @@ impl<'a> PropertyBuilder<'a> {
         field: u32,
         packet_type: Option<u8>,
     ) -> Result<(), BuilderError> {
-        self.room_for(5, field, packet_type)?;
-        self.put(id, &value.to_be_bytes(), field)
+        self.put(id, value.to_be_bytes(), field, packet_type)
     }
 
     /// `addPropUtf8`: a two-byte length and the bytes.
@@ -425,26 +439,13 @@ impl<'a> PropertyBuilder<'a> {
         };
 
         // 1 identifier + 2 length + the body. The C's is one less.
-        self.room_for(usize::from(length).saturating_add(3), field, packet_type)?;
+        let slot = self.claim(usize::from(length).saturating_add(3), field, packet_type)?;
 
-        let start = self.at;
-        let end = start.saturating_add(3).saturating_add(usize::from(length));
-        let Some(slot) = self.buffer.get_mut(start..end) else {
-            return Err(BuilderError::NoMemory);
-        };
-        let Some((head, rest)) = slot.split_first_mut() else {
-            return Err(BuilderError::NoMemory);
-        };
-        let Some((prefix, body)) = rest.split_at_mut_checked(2) else {
-            return Err(BuilderError::NoMemory);
-        };
+        if let Some((head, rest)) = slot.split_first_mut() {
+            *head = id;
+            let _ = put_string(rest, value);
+        }
 
-        *head = id;
-        prefix.copy_from_slice(&length.to_be_bytes());
-        body.copy_from_slice(value);
-
-        self.at = end;
-        self.fields |= 1u32 << field;
         Ok(())
     }
 
@@ -680,7 +681,7 @@ impl<'a> PropertyBuilder<'a> {
         topic: &[u8],
         packet_type: Option<u8>,
     ) -> Result<(), BuilderError> {
-        if topic.contains(&b'#') || topic.contains(&b'+') {
+        if has_wildcard(topic) {
             return Err(BuilderError::BadValue);
         }
 
@@ -759,26 +760,13 @@ impl<'a> PropertyBuilder<'a> {
         }
 
         let width = variable_length_encoded_size(id) as usize;
-        self.room_for(width.saturating_add(1), field::SUBSCRIPTION_ID, packet_type)?;
+        let slot = self.claim(width.saturating_add(1), field::SUBSCRIPTION_ID, packet_type)?;
 
-        let start = self.at;
-        let end = start.saturating_add(1).saturating_add(width);
-        let Some(slot) = self.buffer.get_mut(start..end) else {
-            return Err(BuilderError::NoMemory);
-        };
-        let Some((head, body)) = slot.split_first_mut() else {
-            return Err(BuilderError::NoMemory);
-        };
-
-        *head = crate::validate::id::SUBSCRIPTION_ID;
-        let written = encode_variable_length(body, id);
-
-        if written != width {
-            return Err(BuilderError::NoMemory);
+        if let Some((head, body)) = slot.split_first_mut() {
+            *head = crate::validate::id::SUBSCRIPTION_ID;
+            let _ = encode_variable_length(body, id);
         }
 
-        self.at = end;
-        self.fields |= 1u32 << field::SUBSCRIPTION_ID;
         Ok(())
     }
 
@@ -820,47 +808,44 @@ impl<'a> PropertyBuilder<'a> {
             .saturating_add(usize::from(value_length))
             .saturating_add(5);
 
-        if self.capacity().saturating_sub(self.at) < needed {
-            return Err(BuilderError::NoMemory);
-        }
+        let slot = take(self.buffer, &mut self.at, needed)?;
 
-        let Ok(end) = u32::try_from(self.at.saturating_add(needed)) else {
-            return Err(BuilderError::TooLong);
-        };
-
-        if end > REMAINING_LENGTH_INVALID {
-            return Err(BuilderError::TooLong);
-        }
-
-        let start = self.at;
-        let finish = start.saturating_add(needed);
-        let Some(slot) = self.buffer.get_mut(start..finish) else {
-            return Err(BuilderError::NoMemory);
-        };
-        let Some((head, rest)) = slot.split_first_mut() else {
-            return Err(BuilderError::NoMemory);
-        };
-
-        *head = crate::validate::id::USER_PROPERTY;
-
-        let written = encode_string(rest, Some(key), key_length);
-
-        if written == 0 {
-            return Err(BuilderError::NoMemory);
-        }
-
-        let Some(tail) = rest.get_mut(written..) else {
-            return Err(BuilderError::NoMemory);
-        };
-
-        if encode_string(tail, Some(value), value_length) == 0 {
-            return Err(BuilderError::NoMemory);
+        if let Some((head, rest)) = slot.split_first_mut() {
+            *head = crate::validate::id::USER_PROPERTY;
+            let _ = put_string(rest, key).and_then(|rest| put_string(rest, value));
         }
 
         // No field bit: a user property may appear as often as it likes.
-        self.at = finish;
         Ok(())
     }
+}
+
+/// Is there a `#` or a `+` anywhere in it?
+///
+/// One walk for the two of them, eight bytes a pass and then four, because a
+/// topic name is a few tens of bytes: two word-at-a-time searches spend that
+/// long getting ready, and a byte a pass spends half its time on the loop.
+fn has_wildcard(topic: &[u8]) -> bool {
+    let wild = |byte: &u8| matches!(byte, b'#' | b'+');
+    let mut rest = topic;
+
+    while let [a, b, c, d, e, f, g, h, tail @ ..] = rest {
+        if wild(a) || wild(b) || wild(c) || wild(d) || wild(e) || wild(f) || wild(g) || wild(h) {
+            return true;
+        }
+
+        rest = tail;
+    }
+
+    if let [a, b, c, d, tail @ ..] = rest {
+        if wild(a) || wild(b) || wild(c) || wild(d) {
+            return true;
+        }
+
+        rest = tail;
+    }
+
+    rest.iter().any(wild)
 }
 
 #[cfg(test)]
@@ -874,7 +859,33 @@ impl<'a> PropertyBuilder<'a> {
 mod tests {
     use super::*;
 
-    /// **The size check is advisory; the slice is the guarantee.**
+    /// `#` and `+` are found wherever they are, and nothing else is.
+    ///
+    /// Every byte value at every place of every length up to 29, so each place
+    /// in the pass of eight, in the four and in the tail is asked about each.
+    #[test]
+    fn a_wildcard_is_found_at_every_place_and_no_other_byte_is_one() {
+        for length in 1..30usize {
+            for place in 0..length {
+                for byte in 0..=u8::MAX {
+                    let mut topic = vec![b'a'; length];
+                    topic[place] = byte;
+
+                    let mut bytes = [0u8; 40];
+                    let mut builder = PropertyBuilder::new(&mut bytes).unwrap();
+                    let answer = builder.response_topic(&topic, None);
+
+                    if matches!(byte, b'#' | b'+') {
+                        assert_eq!(answer, Err(BuilderError::BadValue), "{length} {place}");
+                    } else {
+                        assert_eq!(answer, Ok(()), "{length} {place} {byte:#04x}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// **The slice is the guarantee.**
     ///
     /// This began as two poisons that did not fire. Sizing a four-byte property
     /// as 4 instead of 5, and a string property as `length + 2` instead of
@@ -882,10 +893,9 @@ mod tests {
     /// `addPropUtf8` write past its buffer — changed no answer here. Both still
     /// refuse; they just refuse from `get_mut` rather than from the size check.
     ///
-    /// So the property is worth stating: this crate has **two** independent
-    /// bounds on every write, and the second one is not code that can be got
-    /// wrong. A C builder has one, and a one-byte slip in it is a one-byte
-    /// out-of-bounds write.
+    /// So the property is worth stating: the bound on every write is not code
+    /// that can be got wrong. The size check in front of it asked the same
+    /// question twice and is gone; the slice `take` hands out is the answer.
     ///
     /// Proven by sweeping every adder against every buffer size it could
     /// plausibly meet, and asserting the two things that must hold whatever the

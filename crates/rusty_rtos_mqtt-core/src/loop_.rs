@@ -41,7 +41,7 @@ use crate::client::{
     AckReply, ClientError, Clock, ConnectionStatus, Event, EventHandler, MqttContext, SendOutcome,
     Store, elapsed_ms, incoming_key,
 };
-use crate::header::packet;
+use crate::header::{PacketHeader, packet};
 use crate::reader::{Recv, Transport};
 use crate::state::{AckType, Operation, PublishState, QoS};
 
@@ -59,6 +59,29 @@ pub const PINGRESP_TIMEOUT_MS: u32 = 5_000;
 struct Reply {
     reason_code: Option<u8>,
     property_length: usize,
+}
+
+/// The packet at the front of the buffer, as its header describes it.
+///
+/// Decoded once a pass and handed down: the handlers used to decode the same
+/// bytes again to find the body.
+#[derive(Debug, Clone, Copy)]
+struct Front {
+    header: PacketHeader,
+    /// The header and the body together.
+    total: usize,
+}
+
+impl Front {
+    /// No packet yet.
+    const NONE: Self = Self {
+        header: PacketHeader {
+            packet_type: 0,
+            remaining_length: 0,
+            header_length: 0,
+        },
+        total: 0,
+    };
 }
 
 impl<'a> MqttContext<'a> {
@@ -117,7 +140,7 @@ impl<'a> MqttContext<'a> {
 
         loop {
             let mut status: Result<(), ClientError> = Ok(());
-            let mut total = 0usize;
+            let mut front = Front::NONE;
 
             match received {
                 Recv::Failed => {
@@ -138,7 +161,7 @@ impl<'a> MqttContext<'a> {
                     }
 
                     match self.measure() {
-                        Ok(length) => total = length,
+                        Ok(measured) => front = measured,
                         Err(error) => status = Err(error),
                     }
                 }
@@ -171,9 +194,9 @@ impl<'a> MqttContext<'a> {
             // so a packet too large for the buffer still gets a PINGREQ out
             // before the connection is given up on.
             if status.is_ok() {
-                if total > self.network.len() {
+                if front.total > self.network.len() {
                     status = Err(ClientError::RecvFailed);
-                } else if total > self.index {
+                } else if front.total > self.index {
                     status = Err(ClientError::NeedMoreBytes);
                 }
             }
@@ -184,12 +207,12 @@ impl<'a> MqttContext<'a> {
                     clock,
                     store.as_deref_mut(),
                     handler,
-                    total,
+                    &front,
                     manage_keep_alive,
                 );
 
                 if status.is_ok() {
-                    self.consume(total);
+                    self.consume(front.total);
                     self.last_packet_rx_time = clock.now_ms();
                 }
             }
@@ -208,12 +231,15 @@ impl<'a> MqttContext<'a> {
 
     /// `MQTT_ProcessIncomingPacketTypeAndLength`: how long the packet at the
     /// front of the buffer claims to be.
-    fn measure(&self) -> Result<usize, ClientError> {
+    fn measure(&self) -> Result<Front, ClientError> {
         let header =
             crate::header::process_incoming_packet_type_and_length(self.network, self.index)
                 .map_err(ClientError::from)?;
 
-        Ok((header.remaining_length as usize).saturating_add(header.header_length))
+        Ok(Front {
+            header,
+            total: (header.remaining_length as usize).saturating_add(header.header_length),
+        })
     }
 
     /// Route one whole packet.
@@ -223,31 +249,42 @@ impl<'a> MqttContext<'a> {
         clock: &mut C,
         store: Option<&mut S>,
         handler: &mut H,
-        total: usize,
+        front: &Front,
         manage_keep_alive: bool,
     ) -> Result<(), ClientError> {
-        let packet_type = match self.network.first() {
-            Some(byte) => *byte,
-            None => return Err(ClientError::RecvFailed),
-        };
+        let packet_type = front.header.packet_type;
 
         // "PUBLISH packets allow flags in the lower four bits. For other packet
         // types, they are reserved."
         if packet_type & 0xF0 == packet::PUBLISH {
-            return self.handle_incoming_publish(transport, clock, store, handler, total);
+            return self.handle_incoming_publish(transport, clock, store, handler, front);
         }
 
         if packet_type == packet::DISCONNECT {
-            return self.handle_incoming_disconnect(transport, clock, handler, total);
+            return self.handle_incoming_disconnect(transport, clock, handler, front);
         }
 
-        self.handle_incoming_ack(transport, clock, store, handler, total, manage_keep_alive)
+        self.handle_incoming_ack(transport, clock, store, handler, front, manage_keep_alive)
     }
 
     /// Drop `total` bytes off the front and slide the rest down.
+    ///
+    /// The C moves everything to the end of the buffer. Only the bytes below
+    /// `index` were received -- every reader is bounded by it -- so those are
+    /// the ones that move, and a packet that was the last one moves nothing.
+    ///
+    /// `index` is the transport's own count, so a transport that claims more
+    /// than it was given can put it past the buffer; the clamp is what keeps
+    /// that a wrong answer from the transport and not a panic here.
+    /// What such a transport left past the bytes it did deliver stays where it
+    /// is, where the C would have slid it down with the rest.
     fn consume(&mut self, total: usize) {
+        let received = self.index.min(self.network.len());
         self.index = self.index.saturating_sub(total);
-        self.network.copy_within(total.., 0);
+
+        if total < received {
+            self.network.copy_within(total..received, 0);
+        }
     }
 
     /// `handleKeepAlive`.
@@ -313,12 +350,12 @@ impl<'a> MqttContext<'a> {
         clock: &mut C,
         store: Option<&mut S>,
         handler: &mut H,
-        total: usize,
+        front: &Front,
     ) -> Result<(), ClientError> {
         // Everything the rest of the function needs, taken out of the buffer
         // before anything borrows it mutably.
         let (accepted, reason_code, qos, packet_id, ack_state, duplicate) = {
-            let Some(view) = packet_view(self.network, self.index, total) else {
+            let Some(view) = packet_view(self.network, front) else {
                 return Err(ClientError::RecvFailed);
             };
 
@@ -419,10 +456,10 @@ impl<'a> MqttContext<'a> {
         clock: &mut C,
         mut store: Option<&mut S>,
         handler: &mut H,
-        total: usize,
+        front: &Front,
     ) -> Result<(), ClientError> {
         let (accepted, reason_code, packet_id, ack, ack_state) = {
-            let Some(view) = packet_view(self.network, self.index, total) else {
+            let Some(view) = packet_view(self.network, front) else {
                 return Err(ClientError::RecvFailed);
             };
 
@@ -512,22 +549,19 @@ impl<'a> MqttContext<'a> {
         clock: &mut C,
         store: Option<&mut S>,
         handler: &mut H,
-        total: usize,
+        front: &Front,
         manage_keep_alive: bool,
     ) -> Result<(), ClientError> {
-        let packet_type = match self.network.first() {
-            Some(byte) => *byte,
-            None => return Err(ClientError::RecvFailed),
-        };
+        let packet_type = front.header.packet_type;
 
         match packet_type {
             packet::PUBACK | packet::PUBREC | packet::PUBREL | packet::PUBCOMP => {
-                self.handle_publish_acks(transport, clock, store, handler, total)
+                self.handle_publish_acks(transport, clock, store, handler, front)
             }
 
             packet::PINGRESP => {
                 let (accepted, packet_id, packet_type) = {
-                    let Some(view) = packet_view(self.network, self.index, total) else {
+                    let Some(view) = packet_view(self.network, front) else {
                         return Err(ClientError::RecvFailed);
                     };
 
@@ -576,7 +610,7 @@ impl<'a> MqttContext<'a> {
                 }
             }
 
-            packet::SUBACK | packet::UNSUBACK => self.handle_sub_unsub_ack(handler, total),
+            packet::SUBACK | packet::UNSUBACK => self.handle_sub_unsub_ack(handler, front),
 
             _ => Err(ClientError::BadResponse),
         }
@@ -586,10 +620,10 @@ impl<'a> MqttContext<'a> {
     fn handle_sub_unsub_ack<H: EventHandler>(
         &mut self,
         handler: &mut H,
-        total: usize,
+        front: &Front,
     ) -> Result<(), ClientError> {
         let accepted = {
-            let Some(view) = packet_view(self.network, self.index, total) else {
+            let Some(view) = packet_view(self.network, front) else {
                 return Err(ClientError::RecvFailed);
             };
 
@@ -638,10 +672,10 @@ impl<'a> MqttContext<'a> {
         transport: &mut T,
         clock: &mut C,
         handler: &mut H,
-        total: usize,
+        front: &Front,
     ) -> Result<(), ClientError> {
         let outcome = {
-            let Some(view) = packet_view(self.network, self.index, total) else {
+            let Some(view) = packet_view(self.network, front) else {
                 return Err(ClientError::RecvFailed);
             };
 
@@ -1030,9 +1064,9 @@ pub const fn validate_publish_ack_reason_code(
 }
 
 /// The packet at the front of the buffer, as the deserializers want it.
-fn packet_view(network: &[u8], index: usize, total: usize) -> Option<PacketInfo<'_>> {
-    let header = crate::header::process_incoming_packet_type_and_length(network, index).ok()?;
-    let body = network.get(header.header_length..total)?;
+fn packet_view<'n>(network: &'n [u8], front: &Front) -> Option<PacketInfo<'n>> {
+    let header = &front.header;
+    let body = network.get(header.header_length..front.total)?;
 
     Some(PacketInfo {
         packet_type: header.packet_type,

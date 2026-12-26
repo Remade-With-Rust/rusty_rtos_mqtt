@@ -26,7 +26,7 @@
 //!
 //! A client subscribed to `+/+` silently never receives messages published to
 //! `a/`. Transcribed as it stands, pinned by
-//! [`tests`](self), and written up in `docs/upstream/`.
+//! [`tests`](self), and written up in `kairos-upstream/drafts/`.
 //!
 //! # Why the differential prints a grid
 //!
@@ -68,13 +68,6 @@ pub fn matches(topic: &[u8], filter: &[u8]) -> Result<bool, TopicError> {
         return Err(TopicError::BadParameter);
     }
 
-    // An exact match first, which is both the common case and the only way a
-    // filter containing a wildcard character matches a topic containing the
-    // same character literally.
-    if topic.len() == filter.len() && topic == filter {
-        return Ok(true);
-    }
-
     // §4.7.2: a topic beginning with `$` is not matched by a filter beginning
     // with a wildcard, so `$SYS/broker` is invisible to `#`.
     let filter_starts_with_wildcard = matches!(filter.first().copied(), Some(b'+') | Some(b'#'));
@@ -86,41 +79,20 @@ pub fn matches(topic: &[u8], filter: &[u8]) -> Result<bool, TopicError> {
     Ok(match_filter(topic, filter))
 }
 
-/// `matchEndWildcardsSpecialCases`: the two shapes where a filter that has run
-/// on past the end of the topic name still matches.
-fn match_end_wildcards(filter: &[u8], at: usize) -> bool {
-    let length = filter.len();
-    let mut found = false;
-
-    // `sport` against `sport/#`: the multi-level wildcard stands for the
-    // parent level as well as its children.
-    if length >= 3
-        && at == length.wrapping_sub(3)
-        && filter.get(at.wrapping_add(1)).copied() == Some(b'/')
-        && filter.get(at.wrapping_add(2)).copied() == Some(b'#')
-    {
-        found = true;
+/// The topic name has run out and `rest` is what is left of the filter, `last`
+/// being the character of both that was just agreed on. Either the filter ran
+/// out too, or it is one of `matchEndWildcardsSpecialCases`: the two shapes
+/// where a filter that has run on past the end of the topic name still matches.
+fn match_end(last: u8, rest: &[u8]) -> bool {
+    match rest {
+        [] => true,
+        // `sport/` against `sport/+` or `sport/#`.
+        [b'+' | b'#'] => last == b'/',
+        // `sport` against `sport/#`: the multi-level wildcard stands for the
+        // parent level as well as its children.
+        [b'/', b'#'] => true,
+        _ => false,
     }
-
-    // `sport/` against `sport/+` or `sport/#`.
-    // Saturating as defence in depth, not because a test needs it. A
-    // one-character filter is the only length that makes `length - 2`
-    // saturate, and wrapping it instead leaves all 99 tests passing --
-    // because that case cannot arrive here. `filter_index` is bounded by
-    // `filter.len()`, so a one-byte filter pins it at zero; a zero
-    // `filter_index` means no wildcard step has run, so `name_index` is zero
-    // too; and `name_index == topic.len() - 1` then makes the topic one byte
-    // as well, which `matches` has already answered with its exact-match
-    // shortcut. The saturation holds only while that chain does, and it
-    // costs one conditional move, so it stays.
-    if at == length.saturating_sub(2) && filter.get(at).copied() == Some(b'/') {
-        found = matches!(
-            filter.get(at.wrapping_add(1)).copied(),
-            Some(b'+') | Some(b'#')
-        );
-    }
-
-    found
 }
 
 /// What [`match_wildcards`] decided, and whether the walk should stop.
@@ -173,8 +145,8 @@ fn match_wildcards(topic: &[u8], filter: &[u8], name_index: usize, filter_index:
             // Both go on. The name index already sits on the separator, so
             // only the filter index needs moving -- and THIS is where the two
             // indices stop moving together, which is the defect in the module
-            // note: `match_end_wildcards` is written in terms of the filter
-            // index and no longer lines up.
+            // note: `match_end` asks about what is left of the FILTER, and it is
+            // only asked when a character of the two has just agreed.
             return Step {
                 stop: false,
                 matched: false,
@@ -216,41 +188,58 @@ fn match_wildcards(topic: &[u8], filter: &[u8], name_index: usize, filter_index:
 
 /// `matchTopicFilter`: walk the two strings together.
 fn match_filter(topic: &[u8], filter: &[u8]) -> bool {
-    let mut matched = false;
-    let mut stop = false;
     let mut name_index = 0usize;
-    let mut filter_index = 0usize;
 
-    while name_index < topic.len() && filter_index < filter.len() {
-        if topic.get(name_index) == filter.get(filter_index) {
-            // The topic name has been consumed but the filter has not: the
-            // filter may still end in a wildcard that covers it.
-            if name_index == topic.len().wrapping_sub(1) {
-                matched = match_end_wildcards(filter, filter_index);
+    if topic.first() == filter.first() {
+        // The start the two share, four characters a pass, which is all there
+        // is to a filter without a wildcard. A character of both moves both
+        // indices whatever it is, so the walk below would do the same with it.
+        let (mut name, mut want) = (topic, filter);
+        let mut last = 0;
+
+        while let ([a, b, c, d, name_rest @ ..], [e, f, g, h, want_rest @ ..]) = (name, want) {
+            if a != e || b != f || c != g || d != h {
+                break;
+            }
+
+            last = *d;
+            (name, want) = (name_rest, want_rest);
+        }
+
+        if name.is_empty() {
+            return match_end(last, want);
+        }
+
+        name_index = topic.len().wrapping_sub(name.len());
+    } else if !matches!(filter.first(), Some(b'+' | b'#')) {
+        // They part at the first character and it is no wildcard.
+        return false;
+    }
+
+    let mut filter_index = name_index;
+
+    while let (Some(name), Some(want)) = (topic.get(name_index), filter.get(filter_index)) {
+        if name == want {
+            name_index = name_index.wrapping_add(1);
+            filter_index = filter_index.wrapping_add(1);
+
+            if name_index == topic.len() {
+                return match_end(*name, filter.get(filter_index..).unwrap_or_default());
             }
         } else {
             let step = match_wildcards(topic, filter, name_index, filter_index);
-            stop = step.stop;
-            matched = step.matched;
-            name_index = step.name_index;
-            filter_index = step.filter_index;
-        }
 
-        if matched || stop {
-            break;
-        }
+            if step.stop {
+                return step.matched;
+            }
 
-        name_index = name_index.wrapping_add(1);
-        filter_index = filter_index.wrapping_add(1);
+            name_index = step.name_index.wrapping_add(1);
+            filter_index = step.filter_index.wrapping_add(1);
+        }
     }
 
-    if !matched {
-        // Both ran out together, which is how `sport/+/player` matches
-        // `sport/hockey/player`.
-        matched = name_index == topic.len() && filter_index == filter.len();
-    }
-
-    matched
+    // Both ran out together, which is how `sport/+` matches `sport/hockey`.
+    name_index == topic.len() && filter_index == filter.len()
 }
 
 /// `MQTT_GetSubAckStatusCodes`: the reason codes in a SUBACK, without
@@ -316,7 +305,7 @@ fn status_codes<'a>(packet: &PacketInfo<'a>, expected: u8) -> Result<&'a [u8], A
 ///
 /// One entry is missing in the C: `12`, `MQTTEndOfProperties`, which
 /// `MQTT_GetNextPropertyType` returns at the end of every property walk, prints
-/// as `Invalid MQTT Status code`. Transcribed, and in `docs/upstream/`.
+/// as `Invalid MQTT Status code`. Transcribed, and in `kairos-upstream/drafts/`.
 #[must_use]
 pub const fn status_name(code: u8) -> &'static str {
     match code {
@@ -421,19 +410,19 @@ mod tests {
         assert_eq!(matches(b"/finance", b"+/+"), Ok(true));
     }
 
-    /// The exact-match shortcut is an optimisation, not a rule.
+    /// A topic name matches itself, with no exact-match test in front.
     ///
-    /// This started as a poison that did not fire: deleting the `strncmp` fast
-    /// path changed no answer anywhere in the differential. It is worth
-    /// knowing rather than guessing, because the shortcut is also the only
+    /// The C compares the two strings whole before it walks them. That is worth
+    /// knowing about rather than guessing, because it looks like the only
     /// reason a filter containing a literal `+` matches a topic containing one
-    /// — or so it looks, and it is not so.
+    /// — and it is not so.
     ///
     /// Every string over `{a, /, +, #, $}` up to length four is its own topic
-    /// name and its own filter, and the general walk matches all of them
-    /// without help. So the fast path is what its name says.
+    /// name and its own filter, and the walk matches all of them without help.
+    /// So the comparison is an optimisation there. Here the walk's own run of
+    /// equal characters does its work, and is not wasted when they part.
     #[test]
-    fn the_exact_match_shortcut_never_changes_an_answer() {
+    fn a_name_matches_itself_without_an_exact_match_first() {
         let alphabet = *b"a/+#$";
         let mut checked = 0usize;
 
@@ -449,18 +438,10 @@ mod tests {
                     value /= alphabet.len();
                 }
 
-                // What the public entry point says, shortcut and all.
                 assert_eq!(
                     matches(&word, &word),
                     Ok(true),
                     "{:?} does not match itself",
-                    String::from_utf8_lossy(&word)
-                );
-
-                // And what the walk says on its own, which is the same.
-                assert!(
-                    match_filter(&word, &word),
-                    "{:?} needs the shortcut to match itself",
                     String::from_utf8_lossy(&word)
                 );
 
@@ -486,11 +467,95 @@ mod tests {
         assert_eq!(matches(b"a$b", b"#"), Ok(true));
     }
 
+    /// The C's walk, one character at a time from the start of both.
+    fn a_character_at_a_time(topic: &[u8], filter: &[u8]) -> bool {
+        let (mut name_index, mut filter_index) = (0usize, 0usize);
+
+        while name_index < topic.len() && filter_index < filter.len() {
+            if topic[name_index] == filter[filter_index] {
+                name_index += 1;
+                filter_index += 1;
+
+                if name_index == topic.len() {
+                    return match_end(topic[name_index - 1], &filter[filter_index..]);
+                }
+            } else {
+                let step = match_wildcards(topic, filter, name_index, filter_index);
+
+                if step.stop {
+                    return step.matched;
+                }
+
+                name_index = step.name_index + 1;
+                filter_index = step.filter_index + 1;
+            }
+        }
+
+        name_index == topic.len() && filter_index == filter.len()
+    }
+
+    /// Four characters a pass is a way of walking, not a rule.
+    ///
+    /// Every pair of strings over `{a, /, +, #}` up to length three, behind
+    /// shared starts of every length from nothing to nine, so the two part, or
+    /// one of them ends, at every place in a pass and in every pass.
+    #[test]
+    fn the_run_of_equal_characters_changes_no_answer() {
+        let mut tails = vec![Vec::new()];
+        let mut from = 0;
+
+        for _ in 0..3 {
+            let until = tails.len();
+
+            for tail in from..until {
+                for byte in *b"a/+#" {
+                    let mut longer = tails[tail].clone();
+                    longer.push(byte);
+                    tails.push(longer);
+                }
+            }
+
+            from = until;
+        }
+
+        assert_eq!(tails.len(), 85);
+
+        let mut matched = 0usize;
+
+        for start in [&b"aa/a/+/#/"[..], b"/+/a#aa//", b"+/a/aaa/a"] {
+            for shared in 0..=start.len() {
+                for name_tail in &tails {
+                    for filter_tail in &tails {
+                        let topic = [&start[..shared], name_tail].concat();
+                        let filter = [&start[..shared], filter_tail].concat();
+
+                        if topic.is_empty() || filter.is_empty() {
+                            continue;
+                        }
+
+                        let answer = a_character_at_a_time(&topic, &filter);
+
+                        assert_eq!(
+                            matches(&topic, &filter),
+                            Ok(answer),
+                            "{} against {}",
+                            String::from_utf8_lossy(&topic),
+                            String::from_utf8_lossy(&filter)
+                        );
+
+                        matched += usize::from(answer);
+                    }
+                }
+            }
+        }
+
+        assert!(matched > 3_000, "only {matched} pairs matched");
+    }
+
     /// A wildcard character is only a wildcard where a wildcard may be.
     ///
     /// `a+/b` contains a literal `+`, because a wildcard must start a filter or
-    /// follow a `/`. The exact-match path is what lets such a filter match at
-    /// all.
+    /// follow a `/`. Such a filter matches the one name that is the same string.
     #[test]
     fn a_wildcard_out_of_position_is_an_ordinary_character() {
         assert_eq!(matches(b"sport+", b"sport+"), Ok(true));

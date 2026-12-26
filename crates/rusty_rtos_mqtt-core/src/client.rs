@@ -32,7 +32,7 @@
 //! containing a wildcard. With no NUL at all it reads off the end.
 //!
 //! Both are transcribed, pinned by [`tests`](self), and written up in
-//! `docs/upstream/`. The second one this crate **cannot** reproduce: a `&[u8]`
+//! `kairos-upstream/drafts/`. The second one this crate **cannot** reproduce: a `&[u8]`
 //! has no bytes past its length, so the Rust arm answers `Ok` where the C
 //! refuses, and that trace line is a bounded exception like
 //! [`builder`](crate::builder)'s.
@@ -1147,7 +1147,7 @@ const PUBLISH_MAX_VECTORS: usize = 6;
 // per-topic cost makes the subtraction wrap to `SIZE_MAX`, the guard always
 // true, and the loop write past the end of `pIoVector`. Two is enough to do it,
 // and `MQTT_SUB_UNSUB_MAX_VECTORS` is a documented user-settable macro with no
-// stated minimum. See `docs/upstream/`.
+// stated minimum. See `kairos-upstream/drafts/`.
 //
 // Here it is a build error.
 const _: () = assert!(MAX_VECTORS >= SUBSCRIBE_PER_TOPIC);
@@ -1456,7 +1456,7 @@ impl<'a> MqttContext<'a> {
             // array was too small. The C has no equivalent: it writes past
             // `pIoVector[MQTT_SUB_UNSUB_MAX_VECTORS]` and carries on. Getting
             // `per_topic` one too small is all it takes -- see the module note
-            // and `docs/upstream/`.
+            // and `kairos-upstream/drafts/`.
             let mut wanted = 0usize;
 
             if first {

@@ -328,7 +328,7 @@ fn the_cases_reach_every_outcome_and_mostly_refuse() {
 /// trace.
 ///
 /// These are findings, not test fixtures: each is written up in
-/// `docs/upstream/` for the owner to file. Asserting them from the CHECKED-IN
+/// `kairos-upstream/drafts/` for the owner to file. Asserting them from the CHECKED-IN
 /// trace rather than from our own code means the day the pinned oracle changes
 /// its mind, this test says so.
 #[test]
