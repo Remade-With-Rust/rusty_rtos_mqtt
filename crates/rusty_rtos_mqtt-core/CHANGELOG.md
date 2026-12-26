@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2](https://github.com/Remade-With-Rust/rusty_rtos_mqtt/compare/rusty_rtos_mqtt-core-v0.2.1...rusty_rtos_mqtt-core-v0.2.2) - 2026-12-26
+
+### Other
+
+- the MQTT client in fewer instructions, from varint to topic match ([#7](https://github.com/Remade-With-Rust/rusty_rtos_mqtt/pull/7))
+
 ## [0.2.1](https://github.com/Remade-With-Rust/rusty_rtos_mqtt/compare/rusty_rtos_mqtt-core-v0.2.0...rusty_rtos_mqtt-core-v0.2.1) - 2026-11-23
 
 ### Other
